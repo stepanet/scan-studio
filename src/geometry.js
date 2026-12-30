@@ -1,0 +1,2204 @@
+import * as THREE from 'three';
+import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js';
+
+/** Размер ограничивающего бокса как Vector3. */
+export function boundingSize(geometry) {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox;
+  if (!box) return new THREE.Vector3();
+  return new THREE.Vector3().subVectors(box.max, box.min);
+}
+
+/** Диагональ бокса — удобный масштаб для допусков. */
+export function boundingDiagonal(geometry) {
+  return boundingSize(geometry).length() || 1;
+}
+
+export function countTriangles(geometry) {
+  const index = geometry.getIndex();
+  const count = index ? index.count : geometry.getAttribute('position').count;
+  return Math.floor(count / 3);
+}
+
+/**
+ * Площадь поверхности и объём по теореме о дивергенции (сумма знаковых
+ * объёмов тетраэдров от начала координат). Для незамкнутой модели объём
+ * условный — вызывающий код должен показывать его только при watertight.
+ */
+export function computeMetrics(geometry) {
+  const pos = geometry && geometry.getAttribute('position');
+  if (!pos) return { area: 0, volume: 0, signedVolume: 0 };
+  const index = geometry.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+  let area = 0;
+  let signed6 = 0;
+  for (let t = 0; t < triCount; t++) {
+    const ia = index ? index.getX(t * 3) : t * 3;
+    const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+    const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+    const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+    const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    area += 0.5 * Math.hypot(nx, ny, nz);
+    signed6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+  }
+  const signedVolume = signed6 / 6;
+  return { area, volume: Math.abs(signedVolume), signedVolume };
+}
+
+/** Копирует цветовой атрибут в обычный Float32 0..1 (или null). */
+function readColors(geometry) {
+  const attr = geometry.getAttribute('color');
+  if (!attr) return null;
+  const n = attr.count;
+  const out = new Float32Array(n * 3);
+  const norm = attr.normalized ? 1 / (attr.array instanceof Uint16Array ? 65535 : 255) : 1;
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = attr.getX(i) * norm;
+    out[i * 3 + 1] = attr.getY(i) * norm;
+    out[i * 3 + 2] = attr.getZ(i) * norm;
+  }
+  return out;
+}
+
+/**
+ * Сваривает вершины по координатам (с округлением до tolerance) и возвращает
+ * индексированную геометрию с position (+ color, если был) и гладкими нормалями.
+ * Для STL это склеивает одинаковые вершины соседних треугольников, чтобы
+ * работали связность и сглаживание. Цвета усредняются по совпавшим вершинам.
+ */
+export function weldGeometry(geometry, tolerance) {
+  const posAttr = geometry.getAttribute('position');
+  const colorsIn = readColors(geometry);
+  const tol = tolerance || boundingDiagonal(geometry) * 1e-6;
+  const inv = 1 / tol;
+
+  const index = geometry.getIndex();
+  const sourceIndex = index ? index.array : null;
+  const vertexCount = posAttr.count;
+
+  const map = new Map();
+  const oldToNew = new Int32Array(vertexCount);
+  const positions = [];
+  const colors = [];
+  const weights = [];
+
+  for (let i = 0; i < vertexCount; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    const key = `${Math.round(x * inv)},${Math.round(y * inv)},${Math.round(z * inv)}`;
+    let nv = map.get(key);
+    if (nv === undefined) {
+      nv = positions.length / 3;
+      map.set(key, nv);
+      positions.push(x, y, z);
+      if (colorsIn) {
+        colors.push(colorsIn[i * 3], colorsIn[i * 3 + 1], colorsIn[i * 3 + 2]);
+        weights.push(1);
+      }
+    } else if (colorsIn) {
+      colors[nv * 3] += colorsIn[i * 3];
+      colors[nv * 3 + 1] += colorsIn[i * 3 + 1];
+      colors[nv * 3 + 2] += colorsIn[i * 3 + 2];
+      weights[nv] += 1;
+    }
+    oldToNew[i] = nv;
+  }
+
+  const newVertexCount = positions.length / 3;
+  const newIndices = [];
+  const triCount = Math.floor((sourceIndex ? sourceIndex.length : vertexCount) / 3);
+  for (let t = 0; t < triCount; t++) {
+    const a = oldToNew[sourceIndex ? sourceIndex[t * 3] : t * 3];
+    const b = oldToNew[sourceIndex ? sourceIndex[t * 3 + 1] : t * 3 + 1];
+    const c = oldToNew[sourceIndex ? sourceIndex[t * 3 + 2] : t * 3 + 2];
+    if (a === b || b === c || a === c) continue; // вырожденный треугольник
+    newIndices.push(a, b, c);
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  if (colorsIn) {
+    const finalColors = new Float32Array(newVertexCount * 3);
+    for (let i = 0; i < newVertexCount; i++) {
+      const w = weights[i] || 1;
+      finalColors[i * 3] = Math.min(1, colors[i * 3] / w);
+      finalColors[i * 3 + 1] = Math.min(1, colors[i * 3 + 1] / w);
+      finalColors[i * 3 + 2] = Math.min(1, colors[i * 3 + 2] / w);
+    }
+    out.setAttribute('color', new THREE.Float32BufferAttribute(finalColors, 3));
+  }
+  out.setIndex(newIndices);
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/** Возвращает копию геометрии с теми же атрибутами, но без лишних данных. */
+export function cloneClean(geometry) {
+  const out = new THREE.BufferGeometry();
+  for (const name of ['position', 'normal', 'uv', 'color']) {
+    const attr = geometry.getAttribute(name);
+    if (attr) out.setAttribute(name, attr.clone());
+  }
+  const index = geometry.getIndex();
+  if (index) out.setIndex(index.clone());
+  return out;
+}
+
+/** Пересобирает геометрию, оставляя только треугольники с индексами keptTriangles. */
+function rebuildFromTriangles(geometry, keptTriangles) {
+  const index = geometry.getIndex();
+  const pos = geometry.getAttribute('position');
+  const attrNames = Object.keys(geometry.attributes);
+
+  const remap = new Int32Array(pos.count).fill(-1);
+  const order = [];
+  for (const t of keptTriangles) {
+    for (let k = 0; k < 3; k++) {
+      const v = index ? index.getX(t * 3 + k) : t * 3 + k;
+      if (remap[v] === -1) {
+        remap[v] = order.length;
+        order.push(v);
+      }
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  for (const name of attrNames) {
+    if (name === 'normal') continue; // пересчитаем ниже
+    const attr = geometry.getAttribute(name);
+    const itemSize = attr.itemSize;
+    const norm = attr.normalized ? 1 / (attr.array instanceof Uint16Array ? 65535 : 255) : 1;
+    const arr = new Float32Array(order.length * itemSize);
+    for (let i = 0; i < order.length; i++) {
+      const src = order[i];
+      for (let k = 0; k < itemSize; k++) {
+        arr[i * itemSize + k] = attr.array[src * itemSize + k] * norm;
+      }
+    }
+    out.setAttribute(name, new THREE.BufferAttribute(arr, itemSize));
+  }
+
+  const indices = new Uint32Array(keptTriangles.length * 3);
+  for (let i = 0; i < keptTriangles.length; i++) {
+    const t = keptTriangles[i];
+    for (let k = 0; k < 3; k++) {
+      const v = index ? index.getX(t * 3 + k) : t * 3 + k;
+      indices[i * 3 + k] = remap[v];
+    }
+  }
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
+
+  // Нормали удобно пересчитать: после удаления часть вершин осталась без соседей.
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Удаляет связные компоненты, размер которых меньше thresholdPct % от размера
+ * крупнейшей компоненты. Для STL-сканов обычно убирает «мусор» и островки шума.
+ */
+export function removeSmallComponents(geometry, thresholdPct) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!index) return { geometry: cloneClean(geometry), removedTriangles: 0, parts: 1 };
+
+  const n = pos.count;
+  const parent = new Int32Array(n);
+  const rank = new Uint8Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a, b) => {
+    let ra = find(a);
+    let rb = find(b);
+    if (ra === rb) return;
+    if (rank[ra] < rank[rb]) [ra, rb] = [rb, ra];
+    parent[rb] = ra;
+    if (rank[ra] === rank[rb]) rank[ra]++;
+  };
+
+  const triCount = Math.floor(index.count / 3);
+  const triRoot = new Int32Array(triCount);
+  const compTris = new Map();
+
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    union(a, b);
+    union(b, c);
+  }
+  // Второй проход: только после всех объединений корни компонент стабильны.
+  for (let t = 0; t < triCount; t++) {
+    const root = find(index.getX(t * 3));
+    triRoot[t] = root;
+    compTris.set(root, (compTris.get(root) || 0) + 1);
+  }
+
+  let largest = 0;
+  for (const count of compTris.values()) if (count > largest) largest = count;
+  const minTris = Math.max(1, Math.ceil((thresholdPct / 100) * largest));
+
+  const kept = [];
+  let removed = 0;
+  for (let t = 0; t < triCount; t++) {
+    if (compTris.get(triRoot[t]) >= minTris) kept.push(t);
+    else removed++;
+  }
+  if (removed === 0) {
+    return { geometry: cloneClean(geometry), removedTriangles: 0, parts: compTris.size };
+  }
+  return {
+    geometry: rebuildFromTriangles(geometry, kept),
+    removedTriangles: removed,
+    parts: compTris.size,
+  };
+}
+
+/** Лапласово сглаживание по соседям (топология должна быть индексированной). */
+export function laplacianSmooth(geometry, iterations, strength) {
+  const posAttr = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!index) return cloneClean(geometry);
+
+  const n = posAttr.count;
+  const positions = new Float32Array(posAttr.array);
+  const neighborSets = Array.from({ length: n }, () => new Set());
+  const triCount = Math.floor(index.count / 3);
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    neighborSets[a].add(b); neighborSets[a].add(c);
+    neighborSets[b].add(a); neighborSets[b].add(c);
+    neighborSets[c].add(a); neighborSets[c].add(b);
+  }
+  const neighbors = neighborSets.map((s) => Uint32Array.from(s));
+
+  const src = new Float32Array(positions);
+  const dst = new Float32Array(positions);
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let i = 0; i < n; i++) {
+      const ns = neighbors[i];
+      const deg = ns.length;
+      if (!deg) {
+        dst[i * 3] = src[i * 3];
+        dst[i * 3 + 1] = src[i * 3 + 1];
+        dst[i * 3 + 2] = src[i * 3 + 2];
+        continue;
+      }
+      let sx = 0, sy = 0, sz = 0;
+      for (let k = 0; k < deg; k++) {
+        const j = ns[k] * 3;
+        sx += src[j]; sy += src[j + 1]; sz += src[j + 2];
+      }
+      const ax = sx / deg, ay = sy / deg, az = sz / deg;
+      dst[i * 3] = src[i * 3] + (ax - src[i * 3]) * strength;
+      dst[i * 3 + 1] = src[i * 3 + 1] + (ay - src[i * 3 + 1]) * strength;
+      dst[i * 3 + 2] = src[i * 3 + 2] + (az - src[i * 3 + 2]) * strength;
+    }
+    src.set(dst);
+  }
+
+  const out = cloneClean(geometry);
+  out.setAttribute('position', new THREE.BufferAttribute(src, 3));
+  if (out.getAttribute('normal')) out.deleteAttribute('normal');
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Триангулирует один замкнутый контур отверстия (ear clipping).
+ * loop — вершины в порядке обхода, согласованном с будущей нормалью заливки.
+ * Возвращает массив треугольников [a, b, c] (индексы вершин исходной геометрии).
+ */
+function triangulateLoop(loop, pos) {
+  const m = loop.length;
+  if (m < 3) return [];
+
+  const p = (i) => new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i));
+  const pts3 = loop.map(p);
+
+  // Нормаль Ньюэлла
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < m; i++) {
+    const a = pts3[i];
+    const b = pts3[(i + 1) % m];
+    nx += (a.y - b.y) * (a.z + b.z);
+    ny += (a.z - b.z) * (a.x + b.x);
+    nz += (a.x - b.x) * (a.y + b.y);
+  }
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen < 1e-12) return [];
+  const normal = new THREE.Vector3(nx / nLen, ny / nLen, nz / nLen);
+
+  // Базис в плоскости контура
+  const origin = pts3[0];
+  let u = null;
+  for (let i = 1; i < m; i++) {
+    const d = pts3[i].clone().sub(origin);
+    if (d.lengthSq() > 1e-24) {
+      u = d.normalize();
+      break;
+    }
+  }
+  if (!u) return [];
+  const v = new THREE.Vector3().crossVectors(normal, u).normalize();
+
+  const pts = pts3.map((q) => {
+    const d = q.clone().sub(origin);
+    return { x: d.dot(u), y: d.dot(v) };
+  });
+
+  // Масштаб для допусков
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const q of pts) {
+    if (q.x < minX) minX = q.x;
+    if (q.x > maxX) maxX = q.x;
+    if (q.y < minY) minY = q.y;
+    if (q.y > maxY) maxY = q.y;
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1e-9);
+  const eps = span * span * 1e-12;
+
+  const signedArea = (arr) => {
+    let s = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const a = pts[arr[i]];
+      const b = pts[arr[(i + 1) % arr.length]];
+      s += a.x * b.y - b.x * a.y;
+    }
+    return s / 2;
+  };
+  const cross2 = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+
+  let work = Array.from({ length: m }, (_, i) => i);
+  let flipped = false;
+  if (signedArea(work) < 0) {
+    work.reverse();
+    flipped = true;
+  }
+
+  const triangulated = [];
+  let guard = 0;
+  while (work.length > 3 && guard++ < m * m) {
+    let clipped = false;
+    for (let i = 0; i < work.length; i++) {
+      const ia = work[(i - 1 + work.length) % work.length];
+      const ib = work[i];
+      const ic = work[(i + 1) % work.length];
+      const A = pts[ia], B = pts[ib], C = pts[ic];
+      if (cross2(A, B, C) <= eps) continue; // не выпуклая вершина
+
+      let contains = false;
+      for (let j = 0; j < work.length; j++) {
+        const jj = work[j];
+        if (jj === ia || jj === ib || jj === ic) continue;
+        const P = pts[jj];
+        if (cross2(A, B, P) > eps && cross2(B, C, P) > eps && cross2(C, A, P) > eps) {
+          contains = true;
+          break;
+        }
+      }
+      if (contains) continue;
+
+      triangulated.push([loop[ia], loop[ib], loop[ic]]);
+      work.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+
+  if (work.length === 3) {
+    triangulated.push([loop[work[0]], loop[work[1]], loop[work[2]]]);
+  } else if (work.length > 3) {
+    // Вырожденный/самопересекающийся контур: веером из первой вершины.
+    for (let k = 1; k < work.length - 1; k++) {
+      triangulated.push([loop[work[0]], loop[work[k]], loop[work[k + 1]]]);
+    }
+  }
+
+  if (flipped) {
+    for (const tri of triangulated) tri.reverse();
+  }
+  return triangulated;
+}
+
+/**
+ * Закрывает отверстия в меше: находит граничные рёбра (принадлежащие ровно
+ * одному треугольнику), собирает из них замкнутые контуры и зашивает каждый
+ * контур, длина которого не превышает maxEdges рёбер.
+ */
+/** Находит граничные рёбра, неманифолдные рёбра и замкнутые контуры-дырки. */
+function findBoundaryLoops(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!index) return { loops: [], boundaryEdges: 0, nonManifoldEdges: 0 };
+
+  const n = pos.count;
+  const triCount = Math.floor(index.count / 3);
+  const keyOf = (a, b) => (a < b ? a * n + b : b * n + a);
+  const edgeCounts = new Map();
+
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+      const k = keyOf(x, y);
+      edgeCounts.set(k, (edgeCounts.get(k) || 0) + 1);
+    }
+  }
+
+  let nonManifoldEdges = 0;
+  for (const count of edgeCounts.values()) {
+    if (count > 2) nonManifoldEdges++;
+  }
+
+  // Направленные граничные рёбра в порядке обхода треугольников.
+  const edges = [];
+  const outgoing = new Map();
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+      if (edgeCounts.get(keyOf(x, y)) !== 1) continue;
+      const ei = edges.length;
+      edges.push([x, y]);
+      if (!outgoing.has(x)) outgoing.set(x, []);
+      outgoing.get(x).push(ei);
+    }
+  }
+
+  const used = new Uint8Array(edges.length);
+  const loops = [];
+  for (let start = 0; start < edges.length; start++) {
+    if (used[start]) continue;
+    used[start] = 1;
+    const loop = [edges[start][0], edges[start][1]];
+    let cur = edges[start][1];
+    let steps = 0;
+    while (cur !== loop[0] && steps++ <= edges.length) {
+      const list = outgoing.get(cur);
+      if (!list) break;
+      let nextEi = -1;
+      for (const ei of list) {
+        if (!used[ei]) {
+          nextEi = ei;
+          break;
+        }
+      }
+      if (nextEi === -1) break;
+      used[nextEi] = 1;
+      const nxt = edges[nextEi][1];
+      if (nxt === loop[0]) {
+        cur = nxt;
+        break;
+      }
+      loop.push(nxt);
+      cur = nxt;
+    }
+    if (cur !== loop[0]) continue; // незамкнутая цепочка — пропускаем
+    if (loop.length >= 3) loops.push(loop);
+  }
+
+  return { loops, boundaryEdges: edges.length, nonManifoldEdges };
+}
+
+/**
+ * Готовит данные для визуальной подсветки отверстий:
+ * loops — координаты вершин каждого граничного контура (замкнутой цепочки
+ * без повторения первой точки в конце), normals — усреднённая внешняя нормаль
+ * контура (нужна для дешёвой проверки, видна ли дырка со стороны камеры).
+ */
+export function getHoleHighlight(geometry) {
+  const result = { loops: [], normals: [], holes: 0 };
+  if (!geometry) return result;
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) return result;
+
+  const { loops } = findBoundaryLoops(geometry);
+  if (!loops.length) return result;
+
+  const normalAttr = geometry.getAttribute('normal');
+  if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+  const modelCenter = geometry.boundingSphere?.center || null;
+  const v = new THREE.Vector3();
+  const out = new THREE.Vector3();
+
+  for (const loop of loops) {
+    const pts = new Float32Array(loop.length * 3);
+    const normal = new THREE.Vector3();
+    const center = new THREE.Vector3();
+
+    for (let i = 0; i < loop.length; i++) {
+      const vi = loop[i];
+      const x = pos.getX(vi);
+      const y = pos.getY(vi);
+      const z = pos.getZ(vi);
+      pts[i * 3] = x;
+      pts[i * 3 + 1] = y;
+      pts[i * 3 + 2] = z;
+      center.x += x;
+      center.y += y;
+      center.z += z;
+      if (normalAttr) {
+        normal.x += normalAttr.getX(vi);
+        normal.y += normalAttr.getY(vi);
+        normal.z += normalAttr.getZ(vi);
+      }
+    }
+
+    if (!normalAttr || normal.lengthSq() < 1e-12) {
+      // Резерв: нормаль Ньюэлла по контуру + ориентация наружу от центра модели.
+      normal.set(0, 0, 0);
+      for (let i = 0; i < loop.length; i++) {
+        const a = i * 3;
+        const b = ((i + 1) % loop.length) * 3;
+        normal.x += (pts[a + 1] - pts[b + 1]) * (pts[a + 2] + pts[b + 2]);
+        normal.y += (pts[a + 2] - pts[b + 2]) * (pts[a] + pts[b]);
+        normal.z += (pts[a] - pts[b]) * (pts[a + 1] + pts[b + 1]);
+      }
+      center.divideScalar(loop.length);
+      if (modelCenter) {
+        out.subVectors(center, modelCenter);
+        if (normal.dot(out) < 0) normal.negate();
+      }
+    }
+
+    if (normal.lengthSq() < 1e-12) {
+      center.divideScalar(loop.length);
+      if (modelCenter) normal.subVectors(center, modelCenter);
+    }
+    if (normal.lengthSq() < 1e-12) normal.set(0, 0, 1);
+    normal.normalize();
+
+    result.loops.push(pts);
+    result.normals.push(normal);
+  }
+
+  result.holes = loops.length;
+  return result;
+}
+
+/**
+ * Строит заплатку для одного контура отверстия.
+ * Для звёздчатых относительно центра контуров добавляет концентрические
+ * кольца вершин, изгибает их по оценке кривизны (по нормалям граничных
+ * вершин) и локально сглаживает внутренние вершины, оставляя край скана
+ * неподвижным. Для сложных незвёздчатых контуров используется ear clipping.
+ */
+function buildHolePatch(geometry, loop, newVertexBase, smoothPatch) {
+  const pos = geometry.getAttribute('position');
+  const normalAttr = geometry.getAttribute('normal');
+  const colorAttr = geometry.getAttribute('color');
+  const uvAttr = geometry.getAttribute('uv');
+  const m = loop.length;
+
+  const result = {
+    triangles: [], // плоский массив глобальных индексов вершин
+    positions: [], // координаты новых вершин (x, y, z, ...)
+    colors: [],
+    uvs: [],
+    addedVertices: 0,
+    smoothed: false,
+    curved: false,
+  };
+
+  if (m < 3) return result;
+
+  const pts = new Array(m);
+  for (let i = 0; i < m; i++) {
+    const vi = loop[i];
+    pts[i] = new THREE.Vector3(pos.getX(vi), pos.getY(vi), pos.getZ(vi));
+  }
+
+  // Нормаль Ньюэлла исходного контура (обход граничных рёбер скана).
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < m; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % m];
+    nx += (a.y - b.y) * (a.z + b.z);
+    ny += (a.z - b.z) * (a.x + b.x);
+    nz += (a.x - b.x) * (a.y + b.y);
+  }
+  // Заливка ориентируется противоположно обходу граничных рёбер скана —
+  // так же, как triangulateLoop(loop.reverse()).
+  const desired = new THREE.Vector3(-nx, -ny, -nz);
+  const desiredLen = desired.length();
+  const hasPlaneNormal = desiredLen > 1e-12;
+  if (hasPlaneNormal) desired.divideScalar(desiredLen);
+
+  const center = new THREE.Vector3();
+  for (const p of pts) center.add(p);
+  center.divideScalar(m);
+
+  const baseColors = colorAttr ? readColors(geometry) : null;
+  const avgColor = [0, 0, 0];
+  if (baseColors) {
+    for (let i = 0; i < m; i++) {
+      const vi = loop[i];
+      avgColor[0] += baseColors[vi * 3];
+      avgColor[1] += baseColors[vi * 3 + 1];
+      avgColor[2] += baseColors[vi * 3 + 2];
+    }
+    avgColor[0] /= m;
+    avgColor[1] /= m;
+    avgColor[2] /= m;
+  }
+
+  // Проверяем, звездчатый ли контур относительно центроида: для этого
+  // центроид должен лежать по одну сторону от каждого ребра в плоскости контура.
+  let starShaped = false;
+  if (hasPlaneNormal && m <= 4000) {
+    const e1 = new THREE.Vector3();
+    const tmp = new THREE.Vector3();
+    // Базис в плоскости контура.
+    tmp.set(1, 0, 0);
+    if (Math.abs(desired.x) > 0.9) tmp.set(0, 1, 0);
+    e1.crossVectors(desired, tmp).normalize();
+    const e2 = new THREE.Vector3().crossVectors(desired, e1).normalize();
+    const p2 = pts.map((p) => {
+      tmp.subVectors(p, center);
+      return [tmp.dot(e1), tmp.dot(e2)];
+    });
+    let sign = 0;
+    let ok = true;
+    const eps = 1e-9;
+    for (let i = 0; i < m; i++) {
+      const a = p2[i];
+      const b = p2[(i + 1) % m];
+      // Центроид в базисе — (0, 0).
+      const cross = (b[0] - a[0]) * (0 - a[1]) - (b[1] - a[1]) * (0 - a[0]);
+      if (Math.abs(cross) < eps) continue;
+      const s = Math.sign(cross);
+      if (sign === 0) sign = s;
+      else if (s !== sign) {
+        ok = false;
+        break;
+      }
+    }
+    starShaped = ok && sign !== 0;
+  }
+
+  if (!starShaped) {
+    const tris = triangulateLoop(loop.slice().reverse(), pos);
+    for (const tri of tris) {
+      result.triangles.push(tri[0], tri[1], tri[2]);
+      result.addedVertices += 0;
+    }
+    return result;
+  }
+
+  // Оценка кривизны по нормалям граничных вершин: для сферы радиальная
+  // составляющая нормали равна sin(theta), где theta — угол контура.
+  const normal = new THREE.Vector3();
+  let nSum = new THREE.Vector3();
+  const vertexNormals = new Array(m);
+  for (let i = 0; i < m; i++) {
+    const vi = loop[i];
+    if (normalAttr) {
+      normal.set(normalAttr.getX(vi), normalAttr.getY(vi), normalAttr.getZ(vi));
+      if (normal.lengthSq() > 1e-12) normal.normalize();
+      else normal.set(0, 0, 0);
+    } else {
+      normal.set(0, 0, 0);
+    }
+    vertexNormals[i] = normal.clone();
+    nSum.add(normal);
+  }
+  if (nSum.lengthSq() < 1e-12) nSum.copy(desired);
+  else nSum.normalize();
+  if (hasPlaneNormal && nSum.dot(desired) < 0) nSum.negate();
+  const N = nSum;
+
+  const radial = new Array(m);
+  const radii = new Float32Array(m);
+  const heights = new Float32Array(m);
+  const sinThetas = new Float32Array(m);
+  const tangent = new THREE.Vector3();
+  let sinSum = 0;
+  let sinWeight = 0;
+  for (let i = 0; i < m; i++) {
+    tangent.subVectors(pts[i], center);
+    heights[i] = tangent.dot(N);
+    tangent.addScaledVector(N, -heights[i]);
+    const r = tangent.length();
+    radii[i] = r;
+    if (r > 1e-12) {
+      radial[i] = tangent.clone().divideScalar(r);
+      // Нормаль сферы наклонена наружу от центра отверстия: n · u > 0.
+      const s = THREE.MathUtils.clamp(vertexNormals[i].dot(radial[i]), -0.85, 0.85);
+      // Деформированные/несогласованные нормали не должны давать огромный купол.
+      const use = Math.abs(s) < 0.04 ? 0 : s;
+      sinThetas[i] = use;
+      sinSum += use * r;
+      sinWeight += r;
+    } else {
+      radial[i] = new THREE.Vector3();
+      sinThetas[i] = 0;
+    }
+  }
+  const avgSin = sinWeight > 1e-12 ? THREE.MathUtils.clamp(sinSum / sinWeight, -0.85, 0.85) : 0;
+
+  const bulgeAt = (i, s) => {
+    const ri = radii[i];
+    const sinT = sinThetas[i];
+    if (ri < 1e-12 || Math.abs(sinT) < 0.04) return 0;
+    const absSin = Math.min(0.85, Math.abs(sinT));
+    // Высота сферического сегмента: R * (sqrt(1/sin² - s²) - cot(theta)).
+    const cot = Math.sqrt(1 - absSin * absSin) / absSin;
+    const ys = Math.sqrt(Math.max(0, 1 / (absSin * absSin) - s * s));
+    return ri * Math.sign(sinT) * Math.max(0, ys - cot);
+  };
+
+  const rings = (m >= 120 ? 4 : m >= 36 ? 3 : m >= 12 ? 2 : 1);
+  const ringCount = rings + 1;
+  const localCount = m * ringCount + 1;
+  const localPos = new Float32Array(localCount * 3);
+  const localIds = new Int32Array(localCount);
+
+  // Кольцо 0 — существующие граничные вершины (неподвижны).
+  for (let i = 0; i < m; i++) {
+    localPos[i * 3] = pts[i].x;
+    localPos[i * 3 + 1] = pts[i].y;
+    localPos[i * 3 + 2] = pts[i].z;
+    localIds[i] = loop[i];
+  }
+
+  // Внутренние кольца, сжатые к центру с изгибом по кривизне.
+  for (let j = 1; j <= rings; j++) {
+    const s = 1 - j / (rings + 1);
+    for (let i = 0; i < m; i++) {
+      const li = j * m + i;
+      const sBu = s * heights[i] + bulgeAt(i, s);
+      localPos[li * 3] = center.x + radial[i].x * s * radii[i] + N.x * sBu;
+      localPos[li * 3 + 1] = center.y + radial[i].y * s * radii[i] + N.y * sBu;
+      localPos[li * 3 + 2] = center.z + radial[i].z * s * radii[i] + N.z * sBu;
+      localIds[li] = newVertexBase + (li - m);
+    }
+  }
+
+  // Центральная вершина.
+  let centerBulge = 0;
+  for (let i = 0; i < m; i++) centerBulge += bulgeAt(i, 0) * radii[i];
+  centerBulge /= Math.max(sinWeight, 1e-12);
+  if (!Number.isFinite(centerBulge)) centerBulge = 0;
+  const centerLocal = m * ringCount;
+  localPos[centerLocal * 3] = center.x + N.x * centerBulge;
+  localPos[centerLocal * 3 + 1] = center.y + N.y * centerBulge;
+  localPos[centerLocal * 3 + 2] = center.z + N.z * centerBulge;
+  localIds[centerLocal] = newVertexBase + (centerLocal - m);
+
+  // Топология: квады между кольцами + веер к центру.
+  const localTris = [];
+  for (let j = 1; j <= rings; j++) {
+    const outer = (j - 1) * m;
+    const inner = j * m;
+    for (let i = 0; i < m; i++) {
+      const i1 = (i + 1) % m;
+      const a = outer + i;
+      const b = outer + i1;
+      const c = inner + i1;
+      const d = inner + i;
+      localTris.push(a, b, c, a, c, d);
+    }
+  }
+  const lastRing = rings * m;
+  for (let i = 0; i < m; i++) {
+    const i1 = (i + 1) % m;
+    localTris.push(lastRing + i, lastRing + i1, centerLocal);
+  }
+
+  // Ориентируем все треугольники заплатки по нужной нормали.
+  if (hasPlaneNormal && localTris.length >= 3) {
+    const a = localTris[0] * 3;
+    const b = localTris[1] * 3;
+    const c = localTris[2] * 3;
+    const ux = localPos[b] - localPos[a];
+    const uy = localPos[b + 1] - localPos[a + 1];
+    const uz = localPos[b + 2] - localPos[a + 2];
+    const vx = localPos[c] - localPos[a];
+    const vy = localPos[c + 1] - localPos[a + 1];
+    const vz = localPos[c + 2] - localPos[a + 2];
+    const fnx = uy * vz - uz * vy;
+    const fny = uz * vx - ux * vz;
+    const fnz = ux * vy - uy * vx;
+    if (fnx * desired.x + fny * desired.y + fnz * desired.z < 0) {
+      for (let t = 0; t < localTris.length; t += 3) {
+        const tmp = localTris[t + 1];
+        localTris[t + 1] = localTris[t + 2];
+        localTris[t + 2] = tmp;
+      }
+    }
+  }
+
+  // Локальное сглаживание (Laplacian) только новых внутренних вершин.
+  const hasCurvature = Math.abs(avgSin) >= 0.04;
+  result.curved = hasCurvature;
+  if (smoothPatch) {
+    const neighborSets = Array.from({ length: localCount }, () => new Set());
+    for (let t = 0; t < localTris.length; t += 3) {
+      const a = localTris[t];
+      const b = localTris[t + 1];
+      const c = localTris[t + 2];
+      neighborSets[a].add(b); neighborSets[a].add(c);
+      neighborSets[b].add(a); neighborSets[b].add(c);
+      neighborSets[c].add(a); neighborSets[c].add(b);
+    }
+    const neighbors = neighborSets.map((set) => Int32Array.from(set));
+    let src = new Float32Array(localPos);
+    let dst = new Float32Array(localPos.length);
+    const iterations = hasCurvature ? 3 : 2;
+    const strength = hasCurvature ? 0.35 : 0.3;
+    for (let iter = 0; iter < iterations; iter++) {
+      dst.set(src);
+      for (let v = m; v < localCount; v++) {
+        const ns = neighbors[v];
+        const deg = ns.length;
+        if (!deg) continue;
+        let sx = 0, sy = 0, sz = 0;
+        for (let k = 0; k < deg; k++) {
+          const j = ns[k] * 3;
+          sx += src[j]; sy += src[j + 1]; sz += src[j + 2];
+        }
+        dst[v * 3] = src[v * 3] + (sx / deg - src[v * 3]) * strength;
+        dst[v * 3 + 1] = src[v * 3 + 1] + (sy / deg - src[v * 3 + 1]) * strength;
+        dst[v * 3 + 2] = src[v * 3 + 2] + (sz / deg - src[v * 3 + 2]) * strength;
+      }
+      const tmp = src;
+      src = dst;
+      dst = tmp;
+    }
+    localPos.set(src);
+    result.smoothed = true;
+  }
+
+  // Записываем новые вершины и треугольники.
+  const newCount = localCount - m;
+  for (let k = 0; k < newCount; k++) {
+    const li = (m + k) * 3;
+    result.positions.push(localPos[li], localPos[li + 1], localPos[li + 2]);
+    if (baseColors) result.colors.push(avgColor[0], avgColor[1], avgColor[2]);
+    if (uvAttr) {
+      const bi = localTris.length ? (k % m) : 0;
+      const vi = loop[bi];
+      result.uvs.push(uvAttr.getX(vi), uvAttr.getY(vi));
+    }
+  }
+  result.addedVertices = newCount;
+  for (let t = 0; t < localTris.length; t += 3) {
+    result.triangles.push(localIds[localTris[t]], localIds[localTris[t + 1]], localIds[localTris[t + 2]]);
+  }
+  return result;
+}
+
+/** Добавляет заплатки для набора контуров в копию геометрии. */
+function fillLoopsWithPatches(geometry, loops, smoothPatch) {
+  const pos = geometry.getAttribute('position');
+  const oldPos = pos.array;
+  const baseVertex = pos.count;
+  const allPositions = [];
+  const allColors = [];
+  const allUvs = [];
+  const allTriangles = [];
+  let patches = 0;
+  let addedVertices = 0;
+  let smoothed = false;
+
+  for (const loop of loops) {
+    const patch = buildHolePatch(geometry, loop, baseVertex + addedVertices, smoothPatch);
+    if (!patch.triangles.length) continue;
+    patches++;
+    allPositions.push(...patch.positions);
+    if (patch.colors.length) allColors.push(...patch.colors);
+    if (patch.uvs.length) allUvs.push(...patch.uvs);
+    allTriangles.push(...patch.triangles);
+    addedVertices += patch.addedVertices;
+    if (patch.smoothed) smoothed = true;
+  }
+
+  if (!patches) {
+    return {
+      geometry: cloneClean(geometry),
+      patches: 0,
+      trianglesAdded: 0,
+      verticesAdded: 0,
+      smoothed: false,
+    };
+  }
+
+  const out = cloneClean(geometry);
+  const outPos = new Float32Array(oldPos.length + allPositions.length);
+  outPos.set(oldPos);
+  outPos.set(allPositions, oldPos.length);
+  out.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+
+  const colorAttr = out.getAttribute('color');
+  if (colorAttr && allColors.length) {
+    const old = colorAttr.array;
+    const merged = new Float32Array(old.length + allColors.length);
+    merged.set(old);
+    merged.set(allColors, old.length);
+    out.setAttribute('color', new THREE.BufferAttribute(merged, 3));
+  }
+  const uvAttr = out.getAttribute('uv');
+  if (uvAttr && allUvs.length) {
+    const old = uvAttr.array;
+    const merged = new Float32Array(old.length + allUvs.length);
+    merged.set(old);
+    merged.set(allUvs, old.length);
+    out.setAttribute('uv', new THREE.BufferAttribute(merged, 2));
+  }
+
+  const oldIndex = out.getIndex();
+  const indices = new Uint32Array(oldIndex.count + allTriangles.length);
+  indices.set(oldIndex.array);
+  indices.set(allTriangles, oldIndex.count);
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
+  if (out.getAttribute('normal')) out.deleteAttribute('normal');
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+
+  return {
+    geometry: out,
+    patches,
+    trianglesAdded: allTriangles.length / 3,
+    verticesAdded: addedVertices,
+    smoothed,
+  };
+}
+
+export function fillHoles(geometry, maxEdges = 500, smoothPatch = true) {
+  const index = geometry.getIndex();
+  if (!index) {
+    return { geometry: cloneClean(geometry), holesFilled: 0, holesSkipped: 0, trianglesAdded: 0 };
+  }
+
+  const { loops } = findBoundaryLoops(geometry);
+  if (!loops.length) {
+    return { geometry: cloneClean(geometry), holesFilled: 0, holesSkipped: 0, trianglesAdded: 0 };
+  }
+
+  const accepted = [];
+  let holesSkipped = 0;
+  for (const loop of loops) {
+    if (loop.length > maxEdges) holesSkipped++;
+    else accepted.push(loop);
+  }
+  if (!accepted.length) {
+    return {
+      geometry: cloneClean(geometry),
+      holesFilled: 0,
+      holesSkipped,
+      trianglesAdded: 0,
+    };
+  }
+
+  const res = fillLoopsWithPatches(geometry, accepted, smoothPatch);
+  holesSkipped += accepted.length - res.patches;
+  return {
+    geometry: res.geometry,
+    holesFilled: res.patches,
+    holesSkipped,
+    trianglesAdded: res.trianglesAdded,
+    verticesAdded: res.verticesAdded,
+    smoothed: res.smoothed,
+  };
+}
+
+/**
+ * Зашивает только одно отверстие — ближайшее к точке targetCenter.
+ * Заплатка по умолчанию локально сглаживается, сохраняя край скана.
+ */
+export function fillSingleHole(geometry, targetCenter, smoothPatch = true) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) {
+    return {
+      geometry: cloneClean(geometry),
+      filled: false,
+      trianglesAdded: 0,
+      verticesAdded: 0,
+      loopEdges: 0,
+      smoothed: false,
+    };
+  }
+  const { loops } = findBoundaryLoops(geometry);
+  if (!loops.length) {
+    return {
+      geometry: cloneClean(geometry),
+      filled: false,
+      trianglesAdded: 0,
+      verticesAdded: 0,
+      loopEdges: 0,
+      smoothed: false,
+    };
+  }
+  let best = null;
+  let bestDist = Infinity;
+  for (const loop of loops) {
+    let cx = 0, cy = 0, cz = 0;
+    for (const vi of loop) {
+      cx += pos.getX(vi);
+      cy += pos.getY(vi);
+      cz += pos.getZ(vi);
+    }
+    cx /= loop.length; cy /= loop.length; cz /= loop.length;
+    const dx = cx - targetCenter.x;
+    const dy = cy - targetCenter.y;
+    const dz = cz - targetCenter.z;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d < bestDist) {
+      bestDist = d;
+      best = loop;
+    }
+  }
+  if (!best) {
+    return {
+      geometry: cloneClean(geometry),
+      filled: false,
+      trianglesAdded: 0,
+      verticesAdded: 0,
+      loopEdges: 0,
+      smoothed: false,
+    };
+  }
+  const res = fillLoopsWithPatches(geometry, [best], smoothPatch);
+  return {
+    geometry: res.geometry,
+    filled: res.patches > 0,
+    trianglesAdded: res.trianglesAdded,
+    verticesAdded: res.verticesAdded,
+    loopEdges: best.length,
+    smoothed: res.smoothed,
+  };
+}
+
+/**
+ * Удаляет заданные треугольники (Set индексов) и сжимает оставшиеся вершины.
+ * Возвращает geometry: null, если были удалены все треугольники.
+ */
+export function removeTriangles(geometry, trianglesToRemove) {
+  const index = geometry.getIndex();
+  if (!index) return { geometry: cloneClean(geometry), removedTriangles: 0, remainingTriangles: 0 };
+  const triCount = Math.floor(index.count / 3);
+  const kept = [];
+  let removed = 0;
+  for (let t = 0; t < triCount; t++) {
+    if (trianglesToRemove.has(t)) removed++;
+    else kept.push(t);
+  }
+  if (!removed) {
+    return { geometry: cloneClean(geometry), removedTriangles: 0, remainingTriangles: triCount };
+  }
+  if (!kept.length) {
+    return { geometry: null, removedTriangles: removed, remainingTriangles: 0 };
+  }
+  return {
+    geometry: rebuildFromTriangles(geometry, kept),
+    removedTriangles: removed,
+    remainingTriangles: kept.length,
+  };
+}
+
+/**
+ * Проверка качества сетки: связные части, отверстия (граничные контуры),
+ * открытые и неманифолдные рёбра, герметичность.
+ */
+export function analyzeMesh(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : 0;
+  const empty = {
+    triangles: triCount,
+    vertices: pos ? pos.count : 0,
+    components: 0,
+    holes: 0,
+    boundaryEdges: 0,
+    nonManifoldEdges: 0,
+    watertight: false,
+  };
+  if (!index || !pos) return empty;
+
+  const { loops, boundaryEdges, nonManifoldEdges } = findBoundaryLoops(geometry);
+
+  const n = pos.count;
+  const parent = new Int32Array(n);
+  const rank = new Uint8Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a, b) => {
+    let ra = find(a);
+    let rb = find(b);
+    if (ra === rb) return;
+    if (rank[ra] < rank[rb]) [ra, rb] = [rb, ra];
+    parent[rb] = ra;
+    if (rank[ra] === rank[rb]) rank[ra]++;
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    union(a, index.getX(t * 3 + 1));
+    union(a, index.getX(t * 3 + 2));
+  }
+  const roots = new Set();
+  for (let t = 0; t < triCount; t++) roots.add(find(index.getX(t * 3)));
+
+  return {
+    triangles: triCount,
+    vertices: n,
+    components: roots.size,
+    holes: loops.length,
+    boundaryEdges,
+    nonManifoldEdges,
+    watertight: triCount > 0 && boundaryEdges === 0 && nonManifoldEdges === 0,
+  };
+}
+
+/**
+ * Удаляет вырожденные (нулевой площади / с повторяющимися вершинами) и
+ * дублирующиеся треугольники (совпадает неупорядоченная тройка вершин).
+ * Если ничего не изменено, возвращает исходную geometry и changed: false.
+ */
+export function removeDegenerateAndDuplicateTriangles(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) {
+    return { geometry, changed: false, removedDegenerate: 0, removedDuplicates: 0 };
+  }
+  const triCount = Math.floor(index.count / 3);
+  const diag = boundingDiagonal(geometry);
+  const crossEps = diag * diag * 1e-12;
+  const crossEpsSq = crossEps * crossEps;
+  const kept = [];
+  const seen = new Set();
+  let removedDegenerate = 0;
+  let removedDuplicates = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    if (a === b || b === c || c === a) {
+      removedDegenerate++;
+      continue;
+    }
+    const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+    const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
+    const cx = pos.getX(c), cy = pos.getY(c), cz = pos.getZ(c);
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    if (nx * nx + ny * ny + nz * nz <= crossEpsSq) {
+      removedDegenerate++;
+      continue;
+    }
+    let i1 = a, i2 = b, i3 = c;
+    if (i1 > i2) [i1, i2] = [i2, i1];
+    if (i2 > i3) [i2, i3] = [i3, i2];
+    if (i1 > i2) [i1, i2] = [i2, i1];
+    const key = `${i1}_${i2}_${i3}`;
+    if (seen.has(key)) {
+      removedDuplicates++;
+      continue;
+    }
+    seen.add(key);
+    kept.push(t);
+  }
+
+  if (removedDegenerate === 0 && removedDuplicates === 0) {
+    return { geometry, changed: false, removedDegenerate, removedDuplicates };
+  }
+  return {
+    geometry: rebuildFromTriangles(geometry, kept),
+    changed: true,
+    removedDegenerate,
+    removedDuplicates,
+  };
+}
+
+/**
+ * Убирает лишние треугольники на рёбрах, принадлежащих более чем двум граням.
+ * Из всех граней на таком ребре оставляет две (по возможности с противоположным
+ * направлением обхода и наибольшей площадью), остальные удаляет. Возникшие
+ * отверстия потом можно закрыть через fillHoles / repairMesh.
+ */
+export function removeNonManifoldTriangles(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) return { geometry, changed: false, removedTriangles: 0 };
+  const triCount = Math.floor(index.count / 3);
+  const n = pos.count;
+  const keyOf = (a, b) => (a < b ? a * n + b : b * n + a);
+  // half-edge occurrence: e = t * 3 + localEdge
+  const headMap = new Map();
+  const nextOcc = new Int32Array(triCount * 3).fill(-1);
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    const pairs = [[a, b], [b, c], [c, a]];
+    for (let k = 0; k < 3; k++) {
+      const e = t * 3 + k;
+      const key = keyOf(pairs[k][0], pairs[k][1]);
+      const prev = headMap.get(key);
+      nextOcc[e] = prev === undefined ? -1 : prev;
+      headMap.set(key, e);
+    }
+  }
+  const dirOf = (e) => {
+    const t = Math.floor(e / 3);
+    const k = e % 3;
+    const x = index.getX(t * 3 + k);
+    const y = index.getX(t * 3 + ((k + 1) % 3));
+    return x < y ? 0 : 1;
+  };
+  const areaOf = (t) => {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    const ux = pos.getX(b) - pos.getX(a);
+    const uy = pos.getY(b) - pos.getY(a);
+    const uz = pos.getZ(b) - pos.getZ(a);
+    const vx = pos.getX(c) - pos.getX(a);
+    const vy = pos.getY(c) - pos.getY(a);
+    const vz = pos.getZ(c) - pos.getZ(a);
+    return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+  };
+
+  const removeSet = new Set();
+  for (const head of headMap.values()) {
+    const occ = [];
+    for (let e = head; e !== -1; e = nextOcc[e]) occ.push(e);
+    if (occ.length <= 2) continue;
+    const items = occ.map((e) => ({ t: Math.floor(e / 3), dir: dirOf(e), area: areaOf(Math.floor(e / 3)) }));
+    let best = -1;
+    let bestI = -1;
+    let bestJ = -1;
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        if (items[i].t === items[j].t) continue;
+        const opposite = items[i].dir !== items[j].dir ? 1e12 : 0;
+        const score = opposite + items[i].area + items[j].area;
+        if (score > best) {
+          best = score;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    if (bestI === -1) continue;
+    const keepA = items[bestI].t;
+    const keepB = items[bestJ].t;
+    for (const it of items) {
+      if (it.t !== keepA && it.t !== keepB) removeSet.add(it.t);
+    }
+  }
+
+  if (!removeSet.size) return { geometry, changed: false, removedTriangles: 0 };
+  const kept = [];
+  for (let t = 0; t < triCount; t++) if (!removeSet.has(t)) kept.push(t);
+  return {
+    geometry: rebuildFromTriangles(geometry, kept),
+    changed: true,
+    removedTriangles: removeSet.size,
+  };
+}
+
+/**
+ * Согласует обход треугольников в связных компонентах и разворачивает
+ * инвертированные замкнутые оболочки наружу (по знаковому объёму).
+ * Для открытых компонент ориентация выбирается эвристикой по нормалям.
+ */
+export function fixMeshNormals(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) {
+    return { geometry, changed: false, flippedTriangles: 0, flippedComponents: 0 };
+  }
+  const triCount = Math.floor(index.count / 3);
+  if (triCount === 0) {
+    return { geometry, changed: false, flippedTriangles: 0, flippedComponents: 0 };
+  }
+  const n = pos.count;
+  const keyOf = (a, b) => (a < b ? a * n + b : b * n + a);
+  const headMap = new Map();
+  const nextOcc = new Int32Array(triCount * 3).fill(-1);
+  for (let t = 0; t < triCount; t++) {
+    const a = index.getX(t * 3);
+    const b = index.getX(t * 3 + 1);
+    const c = index.getX(t * 3 + 2);
+    const pairs = [[a, b], [b, c], [c, a]];
+    for (let k = 0; k < 3; k++) {
+      const e = t * 3 + k;
+      const key = keyOf(pairs[k][0], pairs[k][1]);
+      const prev = headMap.get(key);
+      nextOcc[e] = prev === undefined ? -1 : prev;
+      headMap.set(key, e);
+    }
+  }
+  const dirOf = (e) => {
+    const t = Math.floor(e / 3);
+    const k = e % 3;
+    const x = index.getX(t * 3 + k);
+    const y = index.getX(t * 3 + ((k + 1) % 3));
+    return x < y ? 0 : 1;
+  };
+
+  const openTri = new Uint8Array(triCount);
+  const adjHead = new Int32Array(triCount).fill(-1);
+  const adjTo = new Int32Array(triCount * 3);
+  const adjNext = new Int32Array(triCount * 3);
+  const adjRel = new Uint8Array(triCount * 3);
+  let adjCount = 0;
+  const addAdj = (from, to, rel) => {
+    adjTo[adjCount] = to;
+    adjRel[adjCount] = rel;
+    adjNext[adjCount] = adjHead[from];
+    adjHead[from] = adjCount++;
+  };
+
+  for (const head of headMap.values()) {
+    const first = head;
+    const second = nextOcc[first];
+    if (second === -1) {
+      openTri[Math.floor(first / 3)] = 1;
+      continue;
+    }
+    const third = nextOcc[second];
+    if (third !== -1) {
+      for (let e = head; e !== -1; e = nextOcc[e]) openTri[Math.floor(e / 3)] = 1;
+      continue;
+    }
+    const t1 = Math.floor(first / 3);
+    const t2 = Math.floor(second / 3);
+    if (t1 === t2) continue;
+    const rel = dirOf(first) === dirOf(second) ? 1 : 0;
+    addAdj(t1, t2, rel);
+    addAdj(t2, t1, rel);
+  }
+
+  const flip = new Int8Array(triCount).fill(-1);
+  const compOf = new Int32Array(triCount).fill(-1);
+  const queue = new Int32Array(triCount);
+  const comps = [];
+  for (let start = 0; start < triCount; start++) {
+    if (flip[start] !== -1) continue;
+    const compId = comps.length;
+    const tris = [];
+    let head = 0;
+    let tail = 0;
+    flip[start] = 0;
+    compOf[start] = compId;
+    queue[tail++] = start;
+    let open = false;
+    while (head < tail) {
+      const cur = queue[head++];
+      tris.push(cur);
+      if (openTri[cur]) open = true;
+      for (let a = adjHead[cur]; a !== -1; a = adjNext[a]) {
+        const nb = adjTo[a];
+        if (flip[nb] === -1) {
+          flip[nb] = flip[cur] ^ adjRel[a];
+          compOf[nb] = compId;
+          queue[tail++] = nb;
+        }
+      }
+    }
+    comps.push({ tris, open });
+  }
+
+  let globalFlips = 0;
+  const compFlip = new Uint8Array(comps.length);
+  const diag = boundingDiagonal(geometry);
+  const volEps = Math.pow(diag, 3) * 1e-12;
+  for (let ci = 0; ci < comps.length; ci++) {
+    const comp = comps[ci];
+    let signed6 = 0;
+    let sumNx = 0, sumNy = 0, sumNz = 0;
+    let sumNC = 0;
+    let sumArea = 0;
+    let sumCx = 0, sumCy = 0, sumCz = 0;
+    for (const t of comp.tris) {
+      const ia = index.getX(t * 3);
+      let ib = index.getX(t * 3 + 1);
+      let ic = index.getX(t * 3 + 2);
+      if (flip[t]) [ib, ic] = [ic, ib];
+      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+      const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+      signed6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx - ax, vy = cy - ay, vz = cz - az;
+      const nx = uy * vz - uz * vy;
+      const ny = uz * vx - ux * vz;
+      const nz = ux * vy - uy * vx;
+      const area = 0.5 * Math.hypot(nx, ny, nz);
+      if (!(area > 0)) continue;
+      const mx = (ax + bx + cx) / 3;
+      const my = (ay + by + cy) / 3;
+      const mz = (az + bz + cz) / 3;
+      sumNx += nx; sumNy += ny; sumNz += nz;
+      sumNC += nx * mx + ny * my + nz * mz;
+      sumArea += area;
+      sumCx += mx * area; sumCy += my * area; sumCz += mz * area;
+    }
+    let inverted;
+    if (!comp.open && Math.abs(signed6 / 6) > volEps) {
+      inverted = signed6 < 0;
+    } else if (sumArea > 0) {
+      const dot = sumNC - (sumCx / sumArea) * sumNx - (sumCy / sumArea) * sumNy - (sumCz / sumArea) * sumNz;
+      inverted = dot < 0;
+    } else {
+      inverted = false;
+    }
+    if (inverted) {
+      compFlip[ci] = 1;
+      globalFlips++;
+    }
+  }
+
+  let flippedTriangles = 0;
+  const finalFlip = new Uint8Array(triCount);
+  for (let t = 0; t < triCount; t++) {
+    const f = flip[t] ^ compFlip[compOf[t]];
+    finalFlip[t] = f;
+    if (f) flippedTriangles++;
+  }
+  if (flippedTriangles === 0) {
+    return { geometry, changed: false, flippedTriangles: 0, flippedComponents: 0 };
+  }
+
+  const out = cloneClean(geometry);
+  const oldIndex = out.getIndex();
+  const newIndex = new Uint32Array(oldIndex.count);
+  for (let t = 0; t < triCount; t++) {
+    const a = oldIndex.getX(t * 3);
+    const b = oldIndex.getX(t * 3 + 1);
+    const c = oldIndex.getX(t * 3 + 2);
+    if (finalFlip[t]) {
+      newIndex[t * 3] = a;
+      newIndex[t * 3 + 1] = c;
+      newIndex[t * 3 + 2] = b;
+    } else {
+      newIndex[t * 3] = a;
+      newIndex[t * 3 + 1] = b;
+      newIndex[t * 3 + 2] = c;
+    }
+  }
+  out.setIndex(new THREE.BufferAttribute(newIndex, 1));
+  if (out.getAttribute('normal')) out.deleteAttribute('normal');
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return {
+    geometry: out,
+    changed: true,
+    flippedTriangles,
+    flippedComponents: globalFlips,
+  };
+}
+
+/**
+ * Полноценная починка меша:
+ * вырожденные/дублирующиеся грани → лишние грани на неманифолдных рёбрах →
+ * согласование и разворот нормалей → мелкий шум → отверстия → сглаживание.
+ * Исходную geometry не освобождает. Если ничего не изменилось, возвращает
+ * changed: false и ту же geometry.
+ */
+export function repairMesh(geometry, options = {}) {
+  const {
+    removeDegenerate = true,
+    removeDuplicates = true,
+    fixNonManifold = true,
+    normalizeNormals = true,
+    removeNoise = true,
+    noiseThresholdPct = 1,
+    fillHoles: doFillHoles = true,
+    fillMaxEdges = 500,
+    smoothPatch = true,
+    smooth = true,
+  } = options;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+  const report = (fraction, label) => {
+    if (!onProgress) return;
+    try {
+      onProgress(fraction, label);
+    } catch {
+      // прогресс не должен прерывать обработку
+    }
+  };
+
+  const stats = {
+    degenerate: 0,
+    duplicates: 0,
+    nonManifold: 0,
+    normalsFlipped: 0,
+    normalsComponents: 0,
+    noise: 0,
+    holesFilled: 0,
+    holesSkipped: 0,
+    smoothed: false,
+  };
+  report(0.03, 'Починка: грани и дубликаты…');
+  const temps = [];
+  let working = geometry;
+  let changed = false;
+  const adopt = (res) => {
+    if (res.changed) {
+      working = res.geometry;
+      temps.push(working);
+      changed = true;
+      return true;
+    }
+    return false;
+  };
+
+  if (removeDegenerate || removeDuplicates) {
+    const res = removeDegenerateAndDuplicateTriangles(working);
+    stats.degenerate = res.removedDegenerate;
+    stats.duplicates = res.removedDuplicates;
+    adopt(res);
+  }
+  report(0.28, 'Починка: неманифолдные рёбра…');
+  if (fixNonManifold) {
+    const res = removeNonManifoldTriangles(working);
+    stats.nonManifold = res.removedTriangles;
+    adopt(res);
+  }
+  report(0.46, 'Починка: нормали…');
+  if (normalizeNormals) {
+    const res = fixMeshNormals(working);
+    stats.normalsFlipped = res.flippedTriangles;
+    stats.normalsComponents = res.flippedComponents;
+    adopt(res);
+  }
+  report(0.62, 'Починка: шум…');
+  if (removeNoise) {
+    const res = removeSmallComponents(working, noiseThresholdPct);
+    if (res.removedTriangles > 0) {
+      stats.noise = res.removedTriangles;
+      working = res.geometry;
+      temps.push(working);
+      changed = true;
+    } else {
+      res.geometry.dispose();
+    }
+  }
+  report(0.76, 'Починка: отверстия…');
+  if (doFillHoles) {
+    const res = fillHoles(working, fillMaxEdges, smoothPatch);
+    if (res.holesFilled > 0) {
+      stats.holesFilled = res.holesFilled;
+      stats.holesSkipped = res.holesSkipped;
+      working = res.geometry;
+      temps.push(working);
+      changed = true;
+    } else {
+      stats.holesSkipped = res.holesSkipped;
+      res.geometry.dispose();
+    }
+  }
+  report(0.94, 'Починка: сглаживание…');
+  if (smooth && changed) {
+    const smoothed = laplacianSmooth(working, 1, 0.3);
+    working = smoothed;
+    temps.push(smoothed);
+    stats.smoothed = true;
+  }
+
+  report(1, 'Готово');
+  if (!changed) {
+    return { geometry, changed: false, stats };
+  }
+  // working — последний элемент temps; остальные промежуточные освобождаем.
+  temps.pop();
+  for (const g of temps) g.dispose();
+  return { geometry: working, changed: true, stats };
+}
+
+/**
+ * Зашивает плоской крышкой контуры-срезы, лежащие на плоскости axis = value
+ * (например, после cropByPlane). Остальные отверстия не затрагивает.
+ */
+export function capCutPlane(geometry, axis, value, tolerance) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) {
+    return { geometry: cloneClean(geometry), holesFilled: 0, trianglesAdded: 0 };
+  }
+  const { loops } = findBoundaryLoops(geometry);
+  if (!loops.length) {
+    return { geometry: cloneClean(geometry), holesFilled: 0, trianglesAdded: 0 };
+  }
+  const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const eps = tolerance !== undefined ? tolerance : Math.max(boundingDiagonal(geometry) * 1e-5, 1e-9);
+  const getCoord = (vi) =>
+    axisIdx === 0 ? pos.getX(vi) : axisIdx === 1 ? pos.getY(vi) : pos.getZ(vi);
+  const cutLoops = loops.filter((loop) => loop.every((vi) => Math.abs(getCoord(vi) - value) <= eps));
+  if (!cutLoops.length) {
+    return { geometry: cloneClean(geometry), holesFilled: 0, trianglesAdded: 0 };
+  }
+  const added = [];
+  let filled = 0;
+  for (const loop of cutLoops) {
+    // Заливка ориентируется противоположно обходу граничных рёбер поверхности.
+    const tris = triangulateLoop(loop.slice().reverse(), pos);
+    if (!tris.length) continue;
+    filled++;
+    for (const tri of tris) added.push(tri[0], tri[1], tri[2]);
+  }
+  if (!added.length) {
+    return { geometry: cloneClean(geometry), holesFilled: 0, trianglesAdded: 0 };
+  }
+  const out = cloneClean(geometry);
+  const oldIndex = out.getIndex();
+  const indices = new Uint32Array(oldIndex.count + added.length);
+  indices.set(oldIndex.array);
+  indices.set(added, oldIndex.count);
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
+  if (out.getAttribute('normal')) out.deleteAttribute('normal');
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return {
+    geometry: out,
+    holesFilled: filled,
+    trianglesAdded: added.length / 3,
+  };
+}
+
+/** Применяет матрицу 4×4 к геометрии (с пересчётом нормалей и бокса). */
+export function transformGeometry(geometry, matrix) {
+  const out = cloneClean(geometry);
+  out.applyMatrix4(matrix);
+  // Отрицательный определитель (отражение) инвертирует обход треугольников.
+  if (matrix.determinant() < 0 && out.getIndex()) {
+    const idx = out.getIndex();
+    const arr = idx.array;
+    for (let t = 0; t < arr.length; t += 3) {
+      const tmp = arr[t + 1];
+      arr[t + 1] = arr[t + 2];
+      arr[t + 2] = tmp;
+    }
+    idx.needsUpdate = true;
+  }
+  if (out.getAttribute('normal')) out.deleteAttribute('normal');
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}
+
+/**
+ * Обрезка плоскостью, перпендикулярной оси axis ('x' | 'y' | 'z') на
+ * координате value. keepPositive=true оставляет часть с координатой >= value,
+ * иначе — с координатой <= value. Пересекающиеся треугольники аккуратно
+ * разрезаются по плоскости (с интерполяцией цвета и UV).
+ */
+export function cropByPlane(geometry, axis, value, keepPositive = true) {
+  const pos = geometry.getAttribute('position');
+  if (!pos) {
+    return { geometry: cloneClean(geometry), removedTriangles: 0, keptTriangles: 0, totalTriangles: 0 };
+  }
+  const index = geometry.getIndex();
+  const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+  const diag = boundingDiagonal(geometry);
+  const eps = Math.max(diag * 1e-9, 1e-12);
+  const colors = readColors(geometry);
+  const colorAttr = geometry.getAttribute('color');
+  const uvAttr = geometry.getAttribute('uv');
+  const uvNorm = uvAttr && uvAttr.normalized ? 1 / (uvAttr.array instanceof Uint16Array ? 65535 : 255) : 1;
+  const useColor = !!(colors && colorAttr);
+  const useUv = !!uvAttr;
+
+  const outPos = [];
+  const outCol = [];
+  const outUv = [];
+  const outIndex = [];
+  const records = new Map();
+
+  const coord = (vi) => (axisIdx === 0 ? pos.getX(vi) : axisIdx === 1 ? pos.getY(vi) : pos.getZ(vi));
+
+  const addRecord = (key, x, y, z, viA, viB, t) => {
+    const rec = { x, y, z, out: -1 };
+    if (useColor) {
+      const ax = colors[viA * 3];
+      const ay = colors[viA * 3 + 1];
+      const az = colors[viA * 3 + 2];
+      if (viB === undefined) {
+        rec.c = [ax, ay, az];
+      } else {
+        rec.c = [
+          ax + (colors[viB * 3] - ax) * t,
+          ay + (colors[viB * 3 + 1] - ay) * t,
+          az + (colors[viB * 3 + 2] - az) * t,
+        ];
+      }
+    }
+    if (useUv) {
+      const au = uvAttr.getX(viA) * uvNorm;
+      const av = uvAttr.getY(viA) * uvNorm;
+      if (viB === undefined) {
+        rec.uv = [au, av];
+      } else {
+        const bu = uvAttr.getX(viB) * uvNorm;
+        const bv = uvAttr.getY(viB) * uvNorm;
+        rec.uv = [au + (bu - au) * t, av + (bv - av) * t];
+      }
+    }
+    records.set(key, rec);
+    return rec;
+  };
+
+  const sourceRecord = (vi) => {
+    const key = `v${vi}`;
+    const cached = records.get(key);
+    if (cached) return cached;
+    return addRecord(key, pos.getX(vi), pos.getY(vi), pos.getZ(vi), vi);
+  };
+
+  const edgeRecord = (a, b, da, db) => {
+    // Пересечение ребра с плоскостью: одна запись на ребро, чтобы соседние
+    // треугольники использовали общую вершину и сетка осталась сшитой.
+    const lo = a < b ? a : b;
+    const hi = a < b ? b : a;
+    const key = `e${lo}_${hi}`;
+    const cached = records.get(key);
+    if (cached) return cached;
+    const t = THREE.MathUtils.clamp(da / (da - db), 0, 1);
+    const x = pos.getX(a) + (pos.getX(b) - pos.getX(a)) * t;
+    const y = pos.getY(a) + (pos.getY(b) - pos.getY(a)) * t;
+    const z = pos.getZ(a) + (pos.getZ(b) - pos.getZ(a)) * t;
+    return addRecord(key, x, y, z, a, b, t);
+  };
+
+  const emitRecord = (rec) => {
+    if (rec.out !== -1) return rec.out;
+    rec.out = outPos.length / 3;
+    outPos.push(rec.x, rec.y, rec.z);
+    if (useColor) outCol.push(rec.c[0], rec.c[1], rec.c[2]);
+    if (useUv) outUv.push(rec.uv[0], rec.uv[1]);
+    return rec.out;
+  };
+
+  let removedTriangles = 0;
+  const sgn = keepPositive ? 1 : -1;
+  for (let t = 0; t < triCount; t++) {
+    const tri = index
+      ? [index.getX(t * 3), index.getX(t * 3 + 1), index.getX(t * 3 + 2)]
+      : [t * 3, t * 3 + 1, t * 3 + 2];
+    const d = [coord(tri[0]) - value, coord(tri[1]) - value, coord(tri[2]) - value];
+    // inside с допуском: точки на плоскости считаем внутри.
+    const inside = [d[0] * sgn >= -eps, d[1] * sgn >= -eps, d[2] * sgn >= -eps];
+    const poly = [];
+    for (let k = 0; k < 3; k++) {
+      const ia = tri[k];
+      const ib = tri[(k + 1) % 3];
+      const da = d[k];
+      const db = d[(k + 1) % 3];
+      const ina = inside[k];
+      const inb = inside[(k + 1) % 3];
+      if (ina) poly.push(sourceRecord(ia));
+      if (ina !== inb) {
+        if (Math.abs(da) <= eps || Math.abs(db) <= eps) {
+          // Пересечение приходится на существующую вершину — она уже
+          // добавлена (или будет добавлена) как sourceRecord.
+          continue;
+        }
+        poly.push(edgeRecord(ia, ib, da, db));
+      }
+    }
+    if (poly.length < 3) {
+      removedTriangles++;
+      continue;
+    }
+    const i0 = emitRecord(poly[0]);
+    for (let k = 1; k < poly.length - 1; k++) {
+      const i1 = emitRecord(poly[k]);
+      const i2 = emitRecord(poly[k + 1]);
+      if (i0 !== i1 && i1 !== i2 && i0 !== i2) outIndex.push(i0, i1, i2);
+    }
+  }
+
+  if (!outIndex.length) {
+    return {
+      geometry: null,
+      removedTriangles: triCount,
+      keptTriangles: 0,
+      totalTriangles: triCount,
+    };
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  if (useColor) out.setAttribute('color', new THREE.Float32BufferAttribute(outCol, 3));
+  if (useUv) out.setAttribute('uv', new THREE.Float32BufferAttribute(outUv, 2));
+  out.setIndex(outIndex);
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return {
+    geometry: out,
+    removedTriangles,
+    keptTriangles: outIndex.length / 3,
+    totalTriangles: triCount,
+  };
+}
+
+// ---------- Умная ориентация (минимальный описанный бокс) ----------
+
+/** Собственные векторы симметричной матрицы 3×3 (метод Якоби). */
+function eigenSym3(mIn) {
+  const a = [
+    [mIn[0], mIn[1], mIn[2]],
+    [mIn[3], mIn[4], mIn[5]],
+    [mIn[6], mIn[7], mIn[8]],
+  ];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let sweep = 0; sweep < 24; sweep++) {
+    let off = 0;
+    for (let p = 0; p < 3; p++) for (let q = p + 1; q < 3; q++) off += a[p][q] * a[p][q];
+    if (off < 1e-24) break;
+    for (let p = 0; p < 3; p++) {
+      for (let q = p + 1; q < 3; q++) {
+        if (Math.abs(a[p][q]) < 1e-18) continue;
+        const theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+        const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+        const c = 1 / Math.sqrt(t * t + 1);
+        const s = t * c;
+        for (let k = 0; k < 3; k++) {
+          const akp = a[k][p];
+          const akq = a[k][q];
+          a[k][p] = c * akp - s * akq;
+          a[k][q] = s * akp + c * akq;
+        }
+        for (let k = 0; k < 3; k++) {
+          const apk = a[p][k];
+          const aqk = a[q][k];
+          a[p][k] = c * apk - s * aqk;
+          a[q][k] = s * apk + c * aqk;
+        }
+        for (let k = 0; k < 3; k++) {
+          const vkp = v[k][p];
+          const vkq = v[k][q];
+          v[k][p] = c * vkp - s * vkq;
+          v[k][q] = s * vkp + c * vkq;
+        }
+      }
+    }
+  }
+  const items = [0, 1, 2].map((i) => ({
+    value: a[i][i],
+    vec: new THREE.Vector3(v[0][i], v[1][i], v[2][i]),
+  }));
+  items.sort((x, y) => y.value - x.value);
+  return items;
+}
+
+function orthonormalFrame(a, b, c) {
+  const x = a.clone();
+  if (x.lengthSq() < 1e-18) x.set(1, 0, 0);
+  x.normalize();
+  let y = b ? b.clone() : new THREE.Vector3(0, 1, 0);
+  y.addScaledVector(x, -y.dot(x));
+  if (y.lengthSq() < 1e-12) {
+    y.set(1, 0, 0);
+    if (Math.abs(x.x) > 0.9) y.set(0, 0, 1);
+    y.addScaledVector(x, -y.dot(x));
+  }
+  y.normalize();
+  let z;
+  if (c) {
+    z = c.clone();
+    z.addScaledVector(x, -z.dot(x));
+    z.addScaledVector(y, -z.dot(y));
+  } else {
+    z = new THREE.Vector3().crossVectors(x, y);
+  }
+  if (z.lengthSq() < 1e-12) z.crossVectors(x, y);
+  z.normalize();
+  return [x, y, z];
+}
+
+/**
+ * Подбирает поворот с минимальным объёмом описанного бокса (кандидаты:
+ * оси PCA, нормали крупных плоских граней и направления их рёбер, затем
+ * локальное уточнение) и возвращает матрицу, которая выравнивает модель по
+ * осям и ставит её на пол (min Y = 0, центр по X/Z в нуле).
+ */
+export function computeSmartOrientation(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !pos.count) {
+    const m = new THREE.Matrix4();
+    return { matrix: m, size: new THREE.Vector3(), volumeBefore: 0, volumeAfter: 0 };
+  }
+  const vertexCount = pos.count;
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(vertexCount / 3);
+
+  geometry.computeBoundingBox();
+  const beforeSize = new THREE.Vector3().subVectors(geometry.boundingBox.max, geometry.boundingBox.min);
+  const volumeBefore = beforeSize.x * beforeSize.y * beforeSize.z;
+
+  // Выборка вершин для быстрой оценки кандидатов.
+  const maxSamples = 3000;
+  const stride = Math.max(1, Math.floor(vertexCount / maxSamples));
+  const sample = [];
+  for (let i = 0; i < vertexCount; i += stride) {
+    sample.push([pos.getX(i), pos.getY(i), pos.getZ(i)]);
+  }
+  if (!sample.length) sample.push([pos.getX(0), pos.getY(0), pos.getZ(0)]);
+
+  // Ковариационная матрица и оси PCA.
+  let mx = 0, my = 0, mz = 0;
+  for (const p of sample) {
+    mx += p[0]; my += p[1]; mz += p[2];
+  }
+  mx /= sample.length; my /= sample.length; mz /= sample.length;
+  const cov = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (const p of sample) {
+    const x = p[0] - mx, y = p[1] - my, z = p[2] - mz;
+    cov[0] += x * x; cov[1] += x * y; cov[2] += x * z;
+    cov[3] += x * y; cov[4] += y * y; cov[5] += y * z;
+    cov[6] += x * z; cov[7] += y * z; cov[8] += z * z;
+  }
+  for (let i = 0; i < 9; i++) cov[i] /= sample.length;
+  const eig = eigenSym3(cov);
+  const pca = orthonormalFrame(eig[0].vec, eig[1].vec, eig[2].vec);
+  const pcaMajor = eig[0].vec.clone().normalize();
+
+  const evalFrame = (frame) => {
+    const [ax, ay, az] = frame;
+    let minX = Infinity, maxX = -Infinity;
+    let minY = Infinity, maxY = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const p of sample) {
+      const x = p[0] * ax.x + p[1] * ax.y + p[2] * ax.z;
+      const y = p[0] * ay.x + p[1] * ay.y + p[2] * ay.z;
+      const z = p[0] * az.x + p[1] * az.y + p[2] * az.z;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+    return dx * dy * dz;
+  };
+
+  let bestFrame = pca;
+  let bestVolume = evalFrame(pca);
+
+  const testFrame = (frame) => {
+    const vol = evalFrame(frame);
+    if (vol < bestVolume) {
+      bestVolume = vol;
+      bestFrame = frame;
+    }
+  };
+
+  // Мировые оси — на случай, если модель уже выровнена.
+  testFrame([new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]);
+
+  // Крупные плоские грани: нормаль + направление длинного ребра.
+  const topFaces = [];
+  const MAX_FACES = 16;
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), fn = new THREE.Vector3();
+  const edgeDir = new THREE.Vector3();
+  for (let t = 0; t < triCount; t++) {
+    const ia = index ? index.getX(t * 3) : t * 3;
+    const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+    e1.set(pos.getX(ib) - pos.getX(ia), pos.getY(ib) - pos.getY(ia), pos.getZ(ib) - pos.getZ(ia));
+    e2.set(pos.getX(ic) - pos.getX(ia), pos.getY(ic) - pos.getY(ia), pos.getZ(ic) - pos.getZ(ia));
+    fn.crossVectors(e1, e2);
+    const len = fn.length();
+    if (len < 1e-14) continue;
+    const area = len * 0.5;
+    fn.divideScalar(len);
+    let duplicate = false;
+    for (const f of topFaces) {
+      if (Math.abs(f.normal.dot(fn)) > 0.995) {
+        duplicate = true;
+        if (area > f.area) {
+          f.area = area;
+          f.normal.copy(fn);
+          const l1 = e1.lengthSq();
+          const l2 = e2.lengthSq();
+          const e3 = new THREE.Vector3().subVectors(e1, e2);
+          const l3 = e3.lengthSq();
+          if (l1 >= l2 && l1 >= l3) f.edge.copy(e1);
+          else if (l2 >= l3) f.edge.copy(e2);
+          else f.edge.copy(e3);
+        }
+        break;
+      }
+    }
+    if (duplicate) continue;
+    const l1 = e1.lengthSq();
+    const l2 = e2.lengthSq();
+    const e3 = new THREE.Vector3().subVectors(e1, e2);
+    const l3 = e3.lengthSq();
+    if (l1 >= l2 && l1 >= l3) edgeDir.copy(e1);
+    else if (l2 >= l3) edgeDir.copy(e2);
+    else edgeDir.copy(e3);
+    if (topFaces.length < MAX_FACES) {
+      topFaces.push({ area, normal: fn.clone(), edge: edgeDir.clone() });
+    } else {
+      let minIdx = 0;
+      for (let i = 1; i < topFaces.length; i++) {
+        if (topFaces[i].area < topFaces[minIdx].area) minIdx = i;
+      }
+      if (area > topFaces[minIdx].area) {
+        topFaces[minIdx] = { area, normal: fn.clone(), edge: edgeDir.clone() };
+      }
+    }
+  }
+
+  for (const face of topFaces) {
+    const n = face.normal;
+    // Вариант 1: ось вдоль длинного ребра грани.
+    const u1 = face.edge.clone().addScaledVector(n, -face.edge.dot(n));
+    if (u1.lengthSq() > 1e-12) {
+      testFrame(orthonormalFrame(u1, n, new THREE.Vector3().crossVectors(n, u1)));
+    }
+    // Вариант 2: ось вдоль проекции главной оси PCA.
+    const u2 = pcaMajor.clone().addScaledVector(n, -pcaMajor.dot(n));
+    if (u2.lengthSq() > 1e-8) {
+      const f2 = orthonormalFrame(u2, n, new THREE.Vector3().crossVectors(n, u2));
+      // Не проверяем почти совпавший с u1 вариант.
+      if (!u1.lengthSq() || Math.abs(f2[0].dot(u1.normalize())) < 0.98) testFrame(f2);
+    }
+  }
+
+  // Локальное уточнение лучшего кадра малыми поворотами.
+  const axes = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+  const angles = [THREE.MathUtils.degToRad(4), THREE.MathUtils.degToRad(2), THREE.MathUtils.degToRad(1), THREE.MathUtils.degToRad(0.4)];
+  for (const deg of angles) {
+    let improved = true;
+    let guard = 0;
+    while (improved && guard++ < 8) {
+      improved = false;
+      for (const axis of axes) {
+        for (const sign of [1, -1]) {
+          const rot = new THREE.Matrix4().makeRotationAxis(axis, deg * sign);
+          const cand = bestFrame.map((v) => v.clone().applyMatrix4(rot));
+          const frame = orthonormalFrame(cand[0], cand[1], cand[2]);
+          const vol = evalFrame(frame);
+          if (vol < bestVolume * (1 - 1e-7)) {
+            bestVolume = vol;
+            bestFrame = frame;
+            improved = true;
+          }
+        }
+      }
+    }
+  }
+
+  // Выбираем, какая ось бокса станет вертикалью: ближайшая к текущему верху.
+  const frame = orthonormalFrame(bestFrame[0], bestFrame[1], bestFrame[2]);
+  let upIdx = 0;
+  let upDot = -Infinity;
+  for (let i = 0; i < 3; i++) {
+    const d = Math.abs(frame[i].y);
+    if (d > upDot) {
+      upDot = d;
+      upIdx = i;
+    }
+  }
+  const yAxis = frame[upIdx].clone();
+  if (yAxis.y < 0) yAxis.negate();
+  const rem = [];
+  for (let i = 0; i < 3; i++) if (i !== upIdx) rem.push(frame[i]);
+  const xAxis = rem[0].clone().normalize();
+  const zAxis = new THREE.Vector3().crossVectors(xAxis, yAxis).normalize();
+  // На всякий случай приводим x к перпендикуляру y.
+  xAxis.crossVectors(yAxis, zAxis).normalize();
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < vertexCount; i++) {
+    const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+    const x = px * xAxis.x + py * xAxis.y + pz * xAxis.z;
+    const y = px * yAxis.x + py * yAxis.y + pz * yAxis.z;
+    const z = px * zAxis.x + py * zAxis.y + pz * zAxis.z;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const size = new THREE.Vector3(maxX - minX, maxY - minY, maxZ - minZ);
+  const tx = -(minX + maxX) / 2;
+  const ty = -minY;
+  const tz = -(minZ + maxZ) / 2;
+  const rot = new THREE.Matrix4()
+    .set(
+      xAxis.x, xAxis.y, xAxis.z, 0,
+      yAxis.x, yAxis.y, yAxis.z, 0,
+      zAxis.x, zAxis.y, zAxis.z, 0,
+      0, 0, 0, 1,
+    );
+  const matrix = new THREE.Matrix4().makeTranslation(tx, ty, tz).multiply(rot);
+  return {
+    matrix,
+    size,
+    volumeBefore,
+    volumeAfter: size.x * size.y * size.z,
+  };
+}
+
+/**
+ * Упрощение меша через meshoptimizer (quadric-подобное collapse).
+ * keepFraction — доля оставляемых вершин/треугольников (0..1).
+ */
+export async function simplifyGeometry(geometry, keepFraction) {
+  const modifier = new SimplifyModifier();
+  const pos = geometry.getAttribute('position');
+  const removeCount = Math.max(1, Math.floor(pos.count * (1 - keepFraction)));
+  let out;
+  try {
+    out = await modifier.modify(geometry, removeCount);
+  } catch (err) {
+    console.error('SimplifyModifier failed', err);
+    throw new Error('Не удалось упростить модель');
+  }
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return out;
+}

@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scan Studio — помощь и возможности</title>
+    <meta name="description" content="Scan Studio — простой способ обрабатывать 3D-сканы прямо в браузере: просмотр, чистка, закрытие отверстий, измерения и экспорт." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>" />
+    <script>
+      (function () {
+        var theme = 'light';
+        try {
+          var saved = localStorage.getItem('scan-studio-theme');
+          if (saved === 'light' || saved === 'dark') {
+            theme = saved;
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            theme = 'dark';
+          }
+        } catch (e) {
+          // localStorage can be unavailable
+        }
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.classList.add('js');
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/help-nhexTExT.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/BufferGeometryUtils-BudZSE1t.js">
+    <link rel="stylesheet" crossorigin href="./assets/help-BjQHyEWO.css">
+  </head>
+  <body>
+    <nav class="global-nav" aria-label="Главная навигация">
+      <div class="nav-inner">
+        <a class="nav-brand" href="./index.html">
+          <span class="brand-glyph" aria-hidden="true">◈</span>
+          <span>Scan Studio</span>
+        </a>
+        <div class="nav-links">
+          <a href="#features">Возможности</a>
+          <a href="#steps">Как это работает</a>
+          <a href="#brush">Кисть</a>
+          <a href="#shortcuts">Клавиши</a>
+          <a href="#faq">Вопросы</a>
+        </div>
+        <div class="nav-actions">
+          <button class="icon-btn" id="themeToggle" type="button" title="Светлая / тёмная тема" aria-label="Переключить тему">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z" />
+            </svg>
+          </button>
+          <a class="nav-cta" href="./index.html">Открыть</a>
+        </div>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow reveal">Scan Studio · для 3D-сканов</p>
+          <h1 class="reveal" style="--delay: 70ms">Ваш скан.<br /><span class="gradient-text">Безупречная форма.</span></h1>
+          <p class="hero-sub reveal" style="--delay: 140ms">
+            Мощь серьёзных 3D-инструментов — без сложности. Чистите, измеряйте и оптимизируйте сканы прямо в браузере. Файлы никуда не загружаются.
+          </p>
+          <div class="hero-actions reveal" style="--delay: 210ms">
+            <a class="button button-primary" href="./index.html">Открыть приложение <span aria-hidden="true">→</span></a>
+            <a class="button button-ghost" href="#features">Смотреть возможности</a>
+          </div>
+          <p class="hero-meta reveal" style="--delay: 280ms">STL · OBJ · PLY · GLB &nbsp;·&nbsp; локально &nbsp;·&nbsp; без регистрации</p>
+        </div>
+        <div class="hero-stage reveal" style="--delay: 160ms" aria-hidden="true">
+          <div class="hero-orb"></div>
+          <canvas id="heroCanvas"></canvas>
+          <div class="float-card float-1"><span class="status-dot ok"></span> Замкнутая · 0 отверстий</div>
+          <div class="float-card float-2"><span class="fc-icon">✎</span> Кисть-ластик</div>
+          <div class="float-card float-3"><span class="fc-value">48,2 × 31,6 × 22,4</span><small>мм</small></div>
+        </div>
+      </div>
+      <a class="scroll-cue" href="#features" aria-label="Прокрутить к возможностям">
+        <span class="scroll-line"></span>
+        Листайте
+      </a>
+    </header>
+
+    <main>
+      <section id="features" class="section">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow reveal">Возможности</p>
+            <h2 class="section-title reveal" style="--delay: 60ms">Всё нужное.<br />Ничего лишнего.</h2>
+            <p class="section-sub reveal" style="--delay: 120ms">
+              Сотни кнопок MeshLab остались в прошлом. Только то, что действительно помогает привести скан в порядок.
+            </p>
+          </div>
+
+          <div class="bento">
+            <article class="card card-wide reveal">
+              <div class="card-visual files-visual" aria-hidden="true">
+                <div class="orbit-orb"></div>
+                <div class="file-chip chip-stl">scan.stl</div>
+                <div class="file-chip chip-obj">scan.obj</div>
+                <div class="file-chip chip-ply">scan.ply</div>
+                <div class="file-chip chip-glb">scan.glb</div>
+              </div>
+              <h3>Открывайте что угодно</h3>
+              <p>STL, OBJ, PLY, GLB и GLTF — просто перетащите файл в окно. А если перетащить сразу несколько, включится пакетный режим: исправление, облегчение для веба и экспорт одним нажатием.</p>
+            </article>
+
+            <article class="card card-narrow reveal" style="--delay: 80ms">
+              <div class="card-visual health-visual" aria-hidden="true">
+                <div class="mini-pill is-ok"><span class="status-dot ok"></span> Замкнутая</div>
+                <div class="mini-pill is-warn"><span class="status-dot warn"></span> Открытая · 2 отверстия</div>
+                <div class="mini-pill is-bad"><span class="status-dot bad"></span> Неманифолдные рёбра</div>
+              </div>
+              <h3>Модель проверяет себя сама</h3>
+              <p>Герметичность, отверстия, части и проблемные рёбра — статус обновляется после каждого шага, а дырки подсвечиваются прямо на модели. Кликните по подписи «Дырка N» — камера приблизится к отверстию, а зашить его можно отдельно. Панель «Модель» также считает площадь, объём для закрытой модели (когда отверстий нет) и ориентировочную массу по плотности материала.</p>
+            </article>
+
+            <article class="card card-third reveal">
+              <div class="card-visual brush-visual" aria-hidden="true">
+                <div class="brush-shape">
+                  <span class="brush-patch"></span>
+                  <span class="brush-ring"></span>
+                </div>
+              </div>
+              <h3>Кисть и обрезка</h3>
+              <p>Закрасьте лишний участок кистью или отсеките его полупрозрачной плоскостью по оси X/Y/Z. Отмена всегда рядом.</p>
+            </article>
+
+            <article class="card card-third reveal" style="--delay: 80ms">
+              <div class="card-visual autofix-visual" aria-hidden="true">
+                <span class="magic-spark">✦</span>
+                <div class="step-chip">Шум</div>
+                <span class="step-arrow">→</span>
+                <div class="step-chip">Дырки</div>
+                <span class="step-arrow">→</span>
+                <div class="step-chip">Сглажено</div>
+              </div>
+              <h3>Исправить и починить</h3>
+              <p>«Исправить скан» убирает мелкий шум, закрывает отверстия и деликатно сглаживает поверхность. «Починить всё» дополнительно удаляет дубликаты и вырожденные грани, лечит неманифолдные рёбра, выравнивает нормали и разворачивает инвертированные оболочки.</p>
+            </article>
+
+            <article class="card card-third reveal" style="--delay: 160ms">
+              <div class="card-visual measure-visual" aria-hidden="true">
+                <div class="ruler-line">
+                  <span class="ruler-dot"></span>
+                  <span class="ruler-label">10,18 мм</span>
+                  <span class="ruler-dot"></span>
+                </div>
+              </div>
+              <h3>Точный размер и ровная печать</h3>
+              <p>Задайте реальные габариты W×H×D или откалибруйте модель по измеренному отрезку, переключайте мм/см/дюймы. А «Поставить ровно» подберёт минимальный описанный бокс и положит модель на пол.</p>
+            </article>
+
+            <article class="card card-full reveal">
+              <div class="export-row">
+                <div class="export-copy">
+                  <h3>Экспорт куда угодно</h3>
+                  <p>STL для 3D-печати (бинарный или ASCII), 3MF с единицами в миллиметрах, GLB для веба, OBJ и PLY для дальнейшей работы. Снимок PNG — с прозрачным фоном или в 2×. Пакетный экспорт сохраняет все файлы и отчёт report.csv одним ZIP. Приложение можно установить и открывать офлайн.</p>
+                </div>
+                <div class="format-pills" aria-hidden="true">
+                  <span class="format-pill">STL</span>
+                  <span class="format-pill">3MF</span>
+                  <span class="format-pill">OBJ</span>
+                  <span class="format-pill">PLY</span>
+                  <span class="format-pill">GLB</span>
+                  <span class="format-pill format-pill-accent">ZIP</span>
+                </div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="steps" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow reveal">Как это работает</p>
+            <h2 class="section-title reveal" style="--delay: 60ms">Три шага<br />до результата.</h2>
+          </div>
+          <div class="steps">
+            <div class="step reveal">
+              <span class="step-num">01</span>
+              <h3>Загрузите</h3>
+              <p>Перетащите скан в окно или выберите файл. Модель сразу появится в 3D, а мы посчитаем её габариты и состояние.</p>
+            </div>
+            <div class="step reveal" style="--delay: 100ms">
+              <span class="step-num">02</span>
+              <h3>Наведите порядок</h3>
+              <p>Уберите шум, зашейте дырки по одной или все сразу, обрежьте плоскостью, подчистите кистью, измерьте, упростите и поставьте ровно — с полной отменой каждого шага.</p>
+            </div>
+            <div class="step reveal" style="--delay: 200ms">
+              <span class="step-num">03</span>
+              <h3>Сохраните</h3>
+              <p>Экспортируйте в STL (бинарный или ASCII), 3MF, OBJ, PLY или GLB либо сделайте снимок текущего вида в PNG. Несколько сканов можно обработать и скачать одним ZIP с отчётом report.csv, а текущая сессия сама сохранится в браузере на случай перезагрузки.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="brush" class="section">
+        <div class="container">
+          <div class="showcase-row">
+            <div class="showcase-copy reveal">
+              <p class="eyebrow">Кисть-ластик</p>
+              <h2 class="section-title">Уберите лишнее.<br />Одним движением.</h2>
+              <p class="section-lead">
+                Больше не нужно выделять области в меню и искать нужный фильтр. Включите кисть, задайте радиус — и проведите по тому, что мешает. Затрагиваемые треугольники подсвечиваются, а результат можно отменить.
+              </p>
+              <ul class="check-list">
+                <li>Радиус в процентах диагонали — с подсказкой в миллиметрах</li>
+                <li>Вращение — правой кнопкой мыши, зум — колесом</li>
+                <li>Клавиша <kbd>B</kbd> включает режим, <kbd>Esc</kbd> выходит</li>
+              </ul>
+            </div>
+            <div class="showcase-visual reveal" style="--delay: 120ms" aria-hidden="true">
+              <div class="demo-surface">
+                <div class="demo-model"></div>
+                <div class="demo-highlight"></div>
+                <div class="demo-brush-ring"></div>
+                <div class="demo-tooltip">Удалено: 165 треугольников</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="showcase-row reverse">
+            <div class="showcase-copy reveal">
+              <p class="eyebrow">Проверка модели</p>
+              <h2 class="section-title">Модель знает<br />о себе всё.</h2>
+              <p class="section-lead">
+                Панель состояния сразу показывает, готова ли модель к печати: замкнутая ли она, сколько в ней частей, отверстий и неманифолдных рёбер. Не нужно гадать, помог ли фильтр.
+              </p>
+              <ul class="check-list">
+                <li>Автоматическая проверка после каждого действия</li>
+                <li>Площадь, объём для замкнутой модели и масса по плотности материала</li>
+                <li>Калибровка по габаритам или измерению, единицы мм / см / дюймы</li>
+                <li>Подсветка отверстий и клик по «Дырка N» — перелёт камеры к отверстию</li>
+                <li>«Починить всё»: дубликаты, вырожденные грани, неманифолдные рёбра, нормали</li>
+                <li>«Зашить только эту», «Закрыть дырки» и «Облегчить для веба»</li>
+              </ul>
+            </div>
+            <div class="showcase-visual reveal" style="--delay: 120ms" aria-hidden="true">
+              <div class="demo-surface demo-panel-surface">
+                <div class="mock-panel">
+                  <div class="mock-title">Состояние модели</div>
+                  <div class="mock-status"><span class="status-dot ok"></span> Замкнутая (герметичная)</div>
+                  <div class="mock-row"><span>Частей</span><b>1</b></div>
+                  <div class="mock-row"><span>Отверстий</span><b>0</b></div>
+                  <div class="mock-row"><span>Неманифолдных рёбер</span><b>0</b></div>
+                  <div class="mock-button">Исправить скан</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="showcase-row">
+            <div class="showcase-copy reveal">
+              <p class="eyebrow">Разрез, трансформации и сравнение</p>
+              <h2 class="section-title">Отрезать лишнее.<br />Сверить с исходным.</h2>
+              <p class="section-lead">
+                Плоскость разреза с осью X/Y/Z, ползунком и опцией зашивки среза показывает, что останется. Габариты W×H×D, ручной поворот перетаскиванием и сдвиг задают положение модели. А переключатель «Было / Стало» или клавиша <kbd>C</kbd> мгновенно показывает исходный скан.
+              </p>
+              <ul class="check-list">
+                <li>Полупрозрачная плоскость с рамкой, ползунком и зашивкой среза плоской крышкой</li>
+                <li>«Оставить эту часть» или «Удалить эту часть» — с точным разрезом треугольников</li>
+                <li>Габариты W×H×D с замком пропорций, поворот на 90° и ручной поворот перетаскиванием, сдвиг по X/Y/Z</li>
+                <li>«Поставить ровно» — минимальный описанный бокс и установка на пол</li>
+                <li>Сравнение «Было / Стало» кнопкой или удержанием <kbd>C</kbd></li>
+              </ul>
+            </div>
+            <div class="showcase-visual reveal" style="--delay: 120ms" aria-hidden="true">
+              <div class="demo-surface demo-panel-surface">
+                <div class="mock-panel">
+                  <div class="mock-title">Обрезка и контроль</div>
+                  <div class="mock-row"><span>Плоскость обрезки</span><b>Y · 42%</b></div>
+                  <div class="mock-row"><span>Заплата «Дырка 2»</span><b>сглажена</b></div>
+                  <div class="mock-row"><span>Ориентация</span><b>80 × 20 × 40 мм</b></div>
+                  <div class="mock-row"><span>Сравнение</span><b>Было / Стало</b></div>
+                  <div class="mock-button">Поставить ровно</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="shortcuts" class="section section-alt">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow reveal">Горячие клавиши</p>
+            <h2 class="section-title reveal" style="--delay: 60ms">Всё под рукой.</h2>
+          </div>
+          <div class="keys-grid">
+            <div class="key-item reveal"><span class="keycap">F</span><span>Показать модель целиком</span></div>
+            <div class="key-item reveal" style="--delay: 50ms"><span class="keycap">B</span><span>Кисть-ластик</span></div>
+            <div class="key-item reveal" style="--delay: 100ms"><span class="keycap">M</span><span>Режим измерений</span></div>
+            <div class="key-item reveal" style="--delay: 125ms"><span class="keycap">R</span><span>Ручной поворот модели</span></div>
+            <div class="key-item reveal" style="--delay: 150ms"><span class="keycap">W</span><span>Каркасный режим</span></div>
+            <div class="key-item reveal" style="--delay: 200ms"><span class="keycap">U</span><span>Отменить последнее действие</span></div>
+            <div class="key-item reveal" style="--delay: 250ms"><span class="keycap">C</span><span>Удерживайте — показать «Было»</span></div>
+            <div class="key-item reveal" style="--delay: 300ms"><span class="keycap">Esc</span><span>Выйти из режима инструмента или сравнения</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq" class="section">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow reveal">Вопросы и ответы</p>
+            <h2 class="section-title reveal" style="--delay: 60ms">Коротко о главном.</h2>
+          </div>
+          <div class="faq">
+            <details class="reveal" open>
+              <summary>В каком порядке расположены панели слева?</summary>
+              <p>Панели выстроены по шагам работы со сканом: <b>Модель</b> и <b>Состояние модели</b> — что загружено и всё ли в порядке; <b>Просмотр</b> — каркас, сетка и масштаб вида; <b>Быстрые действия</b> и <b>Обработка</b> — исправление и чистка; <b>Кисть-ластик</b> и <b>Разрез плоскостью</b> — ручная доработка; <b>Измерения</b> — замеры и калибровка; <b>Трансформация</b> — ориентация, размеры, повороты и масштаб; <b>Экспорт</b> — сохранение результата. При загрузке нескольких файлов сверху появляется <b>Пакетный режим</b>.</p>
+            </details>
+            <details class="reveal">
+              <summary>Куда загружаются мои файлы?</summary>
+              <p>Никуда. Вся обработка идёт локально в вашем браузере: скан не отправляется на сервер и после загрузки страницы интернет не нужен. Это удобно и безопасно для рабочих моделей.</p>
+            </details>
+            <details class="reveal">
+              <summary>Какие форматы поддерживаются?</summary>
+              <p>На вход: STL, OBJ, PLY, GLB и GLTF. На выход: STL (бинарный или ASCII), 3MF с единицами в миллиметрах, PLY, OBJ и GLB, а также снимок текущего вида в PNG — с обычным или прозрачным фоном и в масштабе 1× или 2×. Цвета вершин из PLY и GLB сохраняются.</p>
+            </details>
+            <details class="reveal">
+              <summary>Как обработать несколько сканов сразу?</summary>
+              <p>Перетащите в окно сразу несколько файлов (или выберите их через «Открыть скан») — появится панель «Пакетный режим». Кнопка «Исправить, облегчить и скачать ZIP» одним нажатием запускает для каждого файла исправление скана, облегчение до ~100 тыс. треугольников и экспорт в выбранном формате (STL/3MF/OBJ/PLY/GLB). Все готовые файлы и отчёт <code>report.csv</code> (треугольники было/стало, отверстия, площадь, объём, масса) сохраняются одним ZIP-архивом. Можно выполнить шаги по отдельности, открыть отдельный файл в редакторе или очистить пакет.</p>
+            </details>
+            <details class="reveal">
+              <summary>Что будет, если перезагрузить страницу?</summary>
+              <p>Scan Studio автоматически сохраняет текущую сессию в IndexedDB браузера после каждого изменения: обработанную и исходную модели, камеру, плотность материала и имя файла. После перезагрузки модель восстановится, будут доступны «Было / Стало» и «Сброс». История отмены и пакетный список между перезагрузками не сохраняются.</p>
+            </details>
+            <details class="reveal">
+              <summary>Это заменит MeshLab?</summary>
+              <p>Для типовых задач обработки сканов — чистки, заделки отверстий, измерений, упрощения и экспорта — да, и гораздо проще. Для научных алгоритмов, сложного ремешинга и тонкой ручной работы лучше подойдут MeshLab или Blender.</p>
+            </details>
+            <details class="reveal">
+              <summary>Как найти и закрыть отверстия в модели?</summary>
+              <p>Scan Studio сама находит отверстия и открытые края и подсвечивает их оранжевым прямо на модели — подсветку можно выключить в панели «Состояние модели». Кликните по подписи «Дырка N»: камера плавно приблизится к отверстию, появится карточка с кнопкой «Зашить только эту» и флажком «Сглаживать заплату». Заплата строится по изгибу поверхности и локально сглаживается, поэтому не выглядит плоской. Чтобы зашить все дырки сразу, нажмите «Закрыть дырки» или «Исправить скан»; поле «Макс. рёбер в контуре» не даст случайно зашить большой открытый край скана.</p>
+            </details>
+            <details class="reveal">
+              <summary>Как обрезать лишнюю часть скана?</summary>
+              <p>В панели «Разрез плоскостью» включите «Показать плоскость разреза», выберите ось X, Y или Z и двигайте ползунок. Полупрозрачная плоскость с рамкой и стрелкой показывает «эту часть». Кнопка «Оставить эту часть» отрежет всё с другой стороны, «Удалить эту часть» — наоборот. Треугольники на границе разрезаются точно по плоскости; флажок «Зашивать срез плоской крышкой» (включён) закрывает получившийся контур, чтобы модель осталась замкнутой для расчёта объёма и печати. Результат можно отменить клавишей U.</p>
+            </details>
+            <details class="reveal">
+              <summary>Как задать реальный размер и единицы?</summary>
+              <p>В панели «Трансформация» введите нужный габарит в поле X, Y или Z (например, высоту 120 мм) — при включённом «Сохранять пропорции» остальные размеры пересчитаются. Для калибровки по конкретному участку включите «Измерения», кликните две точки, затем в блоке «Масштаб по измерению» укажите реальный размер выбранного отрезка. Ещё можно пересчитать единицы исходного файла (см/м/дюймы → мм). Переключатель «Единицы отображения» в панели «Модель» меняет подписи габаритов, площади и объёма на мм, см или дюймы; геометрия и экспорт всегда считаются в миллиметрах.</p>
+            </details>
+            <details class="reveal">
+              <summary>Что делает «Починить всё»?</summary>
+              <p>Полная починка последовательно удаляет вырожденные и дублирующиеся треугольники, убирает лишние грани на неманифолдных рёбрах, согласует обход треугольников и разворачивает инвертированные замкнутые оболочки наружу, удаляет мелкий шум, зашивает отверстия до 500 рёбер и сохраняет результат одним шагом отмены. В отличие от «Исправить скан», она не сглаживает поверхность, чтобы не менять форму детали.</p>
+            </details>
+            <details class="reveal">
+              <summary>Можно ли установить приложение и работать без интернета?</summary>
+              <p>Да. Scan Studio — PWA: в браузере с поддержкой установки появится кнопка «Установить» в шапке. Service Worker кэширует оболочку приложения, страницу помощи и загруженные ассеты, поэтому после первого открытия приложение запускается офлайн, а файлы по-прежнему обрабатываются только локально.</p>
+            </details>
+            <details class="reveal">
+              <summary>Как сравнить результат с исходником и поставить модель ровно?</summary>
+              <p>Внизу области просмотра есть переключатель «Стало / Было»: нажмите «Было», чтобы увидеть исходный скан, или удерживайте клавишу C для быстрого сравнения. Любое новое действие возвращает вид «Стало». Кнопка «Поставить ровно» в панели «Трансформация» автоматически подбирает ориентацию по минимальному описанному боксу, ставит модель на пол и центрирует по X/Z. Если автоматический подбор выбрал не ту плоскость, включите «Ручной поворот» (клавиша R) и тяните модель левой кнопкой мыши в нужную сторону; правая кнопка вращает камеру, а затем можно поставить модель на пол.</p>
+            </details>
+            <details class="reveal">
+              <summary>Почему край после кисти ступенчатый?</summary>
+              <p>Кисть удаляет существующие треугольники, не создавая новую сетку. Для аккуратного края используйте небольшой радиус, а после удаления — сглаживание.</p>
+            </details>
+            <details class="reveal">
+              <summary>Можно ли печатать результат на 3D-принтере?</summary>
+              <p>Scan Studio помогает подготовить модель: проверяет герметичность, закрывает отверстия, чинит топологию и нормали, калибрует реальный размер, обрезает лишнее с зашивкой среза, ставит ровно на пол, оценивает объём и массу по плотности материала и экспортирует STL или 3MF с единицами в миллиметрах. Перед печатью всё же стоит проверить файл в слайсере.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="trust">
+        <div class="container">
+          <div class="trust-inner reveal">
+            <div class="trust-item">
+              <strong>Локально</strong>
+              <span>Файлы не покидают ваш компьютер</span>
+            </div>
+            <div class="trust-item">
+              <strong>Без установки</strong>
+              <span>Открыли браузер — и работаете</span>
+            </div>
+            <div class="trust-item">
+              <strong>Понятно</strong>
+              <span>Интерфейс на русском, без сотни кнопок</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="final-cta">
+        <h2 class="reveal">Готовы привести<br />скан в форму?</h2>
+        <p class="reveal" style="--delay: 80ms">Откройте Scan Studio — всё работает прямо в браузере.</p>
+        <a class="button button-primary button-large reveal" style="--delay: 160ms" href="./index.html">Открыть Scan Studio <span aria-hidden="true">→</span></a>
+      </section>
+    </main>
+
+    <footer>
+      <div class="footer-inner">
+        <div>© Scan Studio — локальная обработка 3D-сканов</div>
+        <div class="footer-links">
+          <a href="./index.html">Приложение</a>
+          <a href="#features">Возможности</a>
+          <a href="#faq">Вопросы</a>
+        </div>
+      </div>
+    </footer>
+
+  </body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "name": "Scan Studio — обработка 3D-сканов",
+  "short_name": "Scan Studio",
+  "description": "Локальная обработка 3D-сканов в браузере: чистка, ремонт, измерения, разрез и экспорт STL/3MF/OBJ/PLY/GLB.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f5f7",
+  "theme_color": "#f5f5f7",
+  "categories": ["utilities", "productivity", "graphics"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

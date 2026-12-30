@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scan Studio — обработка 3D-сканов</title>
+    <meta name="theme-color" content="#f5f5f7" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>" />
+    <script>
+      (function () {
+        var theme = 'light';
+        try {
+          var saved = localStorage.getItem('scan-studio-theme');
+          if (saved === 'light' || saved === 'dark') {
+            theme = saved;
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            theme = 'dark';
+          }
+        } catch (e) {
+          // localStorage can be unavailable
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">◈</span>
+          <span>Scan Studio</span>
+        </div>
+        <div class="file-name" id="fileName">Файл не загружен</div>
+        <div class="topbar-actions">
+          <button class="icon-btn" id="themeToggle" type="button" title="Светлая / тёмная тема" aria-label="Переключить светлую и тёмную тему">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z" />
+            </svg>
+          </button>
+          <button class="btn btn-ghost" id="installBtn" type="button" hidden title="Установить приложение для работы офлайн">Установить</button>
+          <a class="btn btn-ghost" href="./help.html" id="helpLink" title="Руководство и подсказки">Помощь</a>
+          <button class="btn btn-ghost" id="snapshotBtn" disabled title="Сохранить снимок модели в PNG">Снимок PNG</button>
+          <button class="btn btn-ghost" id="pageResetBtn" type="button" title="Сбросить страницу к начальному состоянию: модель, параметры и сохранённую сессию">Сброс страницы</button>
+          <button class="btn btn-primary" id="openBtn">Открыть скан</button>
+          <input type="file" id="fileInput" accept=".stl,.obj,.ply,.glb,.gltf" multiple hidden />
+        </div>
+      </header>
+
+      <aside class="sidebar">
+        <section class="panel batch-panel" id="batchPanel" hidden>
+          <div class="panel-head-row">
+            <h2>Пакетный режим</h2>
+            <button class="batch-clear" id="batchClearBtn" type="button">Очистить</button>
+          </div>
+          <p class="hint" id="batchSummary">Файлов: 0</p>
+          <ul class="batch-list" id="batchList"></ul>
+          <label class="field">
+            <span>Формат экспорта пакета</span>
+            <select id="batchFormat">
+              <option value="stl">STL</option>
+              <option value="3mf">3MF</option>
+              <option value="obj">OBJ</option>
+              <option value="ply">PLY</option>
+              <option value="glb">GLB</option>
+            </select>
+          </label>
+          <button class="btn btn-accent btn-block" id="batchAllBtn" type="button">Исправить, облегчить и скачать ZIP</button>
+          <div class="row">
+            <button class="btn" id="batchProcessBtn" type="button">Исправить и облегчить</button>
+            <button class="btn" id="batchExportBtn" type="button" disabled>Скачать ZIP</button>
+          </div>
+          <div class="batch-progress" id="batchProgress" hidden>
+            <div class="progress-track"><div class="progress-bar" id="batchProgressBar"></div></div>
+            <div class="batch-progress-row">
+              <span id="batchProgressText">Обработка…</span>
+              <button class="btn btn-ghost batch-cancel" id="batchCancelBtn" type="button">Отмена</button>
+            </div>
+          </div>
+          <p class="hint">Одна кнопка запускает для каждого файла «Исправить скан», «Облегчить для веба» (~100 тыс. тр.) и экспорт. Все файлы и отчёт <code>report.csv</code> (треугольники, отверстия, площадь, объём, масса) сохраняются одним ZIP. Кодировка STL берётся из панели «Экспорт». Обработка идёт в фоновом Web Worker — интерфейс не подвисает, прогресс виден ниже, а кнопка «Отмена» останавливает пакет.</p>
+        </section>
+
+        <section class="panel">
+          <h2>Модель</h2>
+          <dl class="stats" id="stats">
+            <div><dt>Треугольников</dt><dd id="statTriangles">—</dd></div>
+            <div><dt>Вершин</dt><dd id="statVertices">—</dd></div>
+            <div><dt>Габариты</dt><dd id="statSize">—</dd></div>
+            <div><dt>Площадь</dt><dd id="statArea">—</dd></div>
+            <div><dt>Объём</dt><dd id="statVolume">—</dd></div>
+            <div><dt>Масса</dt><dd id="statMass">—</dd></div>
+            <div><dt>Формат</dt><dd id="statFormat">—</dd></div>
+          </dl>
+          <div class="material-grid">
+            <label class="field">
+              <span>Материал</span>
+              <select id="materialSelect">
+                <option value="1.24">PLA — 1,24 г/см³</option>
+                <option value="1.27">PETG — 1,27 г/см³</option>
+                <option value="1.04">ABS — 1,04 г/см³</option>
+                <option value="1.21">TPU — 1,21 г/см³</option>
+                <option value="1.14">Нейлон — 1,14 г/см³</option>
+                <option value="1.10">Фотополимер — 1,10 г/см³</option>
+                <option value="0.65">Дерево — 0,65 г/см³</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Плотность, г/см³</span>
+              <input type="number" id="materialDensity" value="1.24" min="0.01" max="30" step="0.01" />
+            </label>
+          </div>
+          <div class="unit-row">
+            <label class="field">
+              <span>Единицы отображения</span>
+              <select id="displayUnit">
+                <option value="mm">Миллиметры (мм)</option>
+                <option value="cm">Сантиметры (см)</option>
+                <option value="in">Дюймы (in)</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint" id="volumeHint">Площадь считается всегда; объём и масса — для замкнутой модели. Плотность можно изменить вручную.</p>
+          <p class="hint" id="unitsHint">Габариты и измерения показываются в мм; геометрия и экспорт считаются в мм.</p>
+        </section>
+
+        <section class="panel">
+          <h2>Состояние модели</h2>
+          <div class="health">
+            <div class="health-status" id="healthStatus">
+              <span class="health-dot"></span>
+              <span id="healthStatusText">Загрузите модель</span>
+            </div>
+            <div class="health-rows">
+              <div><span>Частей</span><b id="healthParts">—</b></div>
+              <div><span>Отверстий</span><b id="healthHoles">—</b></div>
+              <div><span>Неманифолдных рёбер</span><b id="healthNonManifold">—</b></div>
+            </div>
+            <label class="check check-holes">
+              <input type="checkbox" id="holesToggle" disabled />
+              <span>Подсвечивать дырки</span>
+              <span class="hole-badge" id="holeBadge" hidden>0</span>
+            </label>
+            <p class="hint">Кликните по подписи «Дырка N» на модели, чтобы приблизиться к отверстию и зашить только его.</p>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Проверка печати</h2>
+          <label class="field">
+            <span>Мин. толщина стенки, мм</span>
+            <input type="number" id="printMinWall" value="0.8" min="0.05" max="50" step="0.05" inputmode="decimal" />
+          </label>
+          <button class="btn btn-block" id="printCheckBtn" type="button">Проверить печать</button>
+          <div class="print-result" id="printCheckResult" hidden>
+            <div class="health-status" id="printStatus">
+              <span class="health-dot"></span>
+              <span id="printStatusText">—</span>
+            </div>
+            <div class="health-rows">
+              <div><span>Оболочек</span><b id="printShells">—</b></div>
+              <div><span>Минимальный Z</span><b id="printMinZ">—</b></div>
+              <div><span>Самопересечения</span><b id="printSelf">—</b></div>
+              <div><span>Тонкие места</span><b id="printThin">—</b></div>
+            </div>
+            <ul class="print-notes" id="printNotes"></ul>
+          </div>
+          <p class="hint">Эвристика: число оболочек, минимальный Z (модель на столе), самопересечения и тонкие стенки по нормалям. Проверка ориентировочная — перед печатью посмотрите модель в слайсере.</p>
+        </section>
+
+        <section class="panel">
+          <h2>Просмотр</h2>
+          <label class="check">
+            <input type="checkbox" id="wireframeToggle" />
+            <span>Каркас (wireframe)</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="gridToggle" checked />
+            <span>Сетка</span>
+          </label>
+          <div class="transform-block">
+            <div class="tool-head"><span>Камера</span></div>
+            <div class="seg" role="group" aria-label="Пресеты камеры">
+              <button type="button" class="seg-btn" data-camera-view="front">Спереди</button>
+              <button type="button" class="seg-btn" data-camera-view="top">Сверху</button>
+              <button type="button" class="seg-btn" data-camera-view="iso">Изометрия</button>
+            </div>
+            <div class="seg seg-2" role="group" aria-label="Проекция">
+              <button type="button" class="seg-btn is-active" data-projection="perspective" aria-pressed="true">Перспектива</button>
+              <button type="button" class="seg-btn" data-projection="ortho" aria-pressed="false">Ортография</button>
+            </div>
+          </div>
+          <button class="btn btn-ghost btn-block" id="fitBtn">Показать целиком <kbd>F</kbd></button>
+        </section>
+
+        <section class="panel">
+          <h2>Быстрые действия</h2>
+          <button class="btn btn-accent btn-block" id="autoFixBtn">Исправить скан</button>
+          <p class="hint">Убрать мелкий шум, закрыть дырки и слегка сгладить — одним нажатием. Отменяется целиком.</p>
+          <button class="btn btn-block" id="repairAllBtn">Починить всё</button>
+          <p class="hint">Удалить дубликаты и вырожденные грани, вылечить неманифолдные рёбра, выровнять нормали и развернуть инвертированные оболочки, убрать мелкий шум и зашить дырки.</p>
+          <button class="btn btn-block" id="webOptimizeBtn">Облегчить для веба (~100 тыс.)</button>
+        </section>
+
+        <section class="panel">
+          <h2>Обработка</h2>
+
+          <div class="tool">
+            <div class="tool-head">
+              <span>Удалить шум</span>
+            </div>
+            <p class="hint">Отбрасывает мелкие несвязанные фрагменты.</p>
+            <label class="field">
+              <span>Порог, % от крупнейшей части</span>
+              <input type="number" id="cleanThreshold" value="1" min="0.01" max="50" step="0.1" />
+            </label>
+            <button class="btn btn-block" id="cleanBtn">Очистить</button>
+          </div>
+
+          <div class="tool">
+            <div class="tool-head">
+              <span>Закрыть дырки</span>
+            </div>
+            <p class="hint">Зашивает отверстия треугольниками по их границе.</p>
+            <label class="field">
+              <span>Макс. рёбер в контуре</span>
+              <input type="number" id="fillMaxEdges" value="500" min="3" max="100000" step="1" />
+            </label>
+            <label class="check">
+              <input type="checkbox" id="fillSmoothToggle" checked />
+              <span>Сглаживать заплату</span>
+            </label>
+            <button class="btn btn-block" id="fillBtn">Закрыть дырки</button>
+          </div>
+
+          <div class="tool">
+            <div class="tool-head">
+              <span>Сглаживание</span>
+            </div>
+            <label class="field">
+              <span>Итераций: <b id="smoothIterVal">3</b></span>
+              <input type="range" id="smoothIter" min="1" max="10" value="3" />
+            </label>
+            <label class="field">
+              <span>Сила: <b id="smoothStrengthVal">0.5</b></span>
+              <input type="range" id="smoothStrength" min="0.05" max="1" step="0.05" value="0.5" />
+            </label>
+            <button class="btn btn-block" id="smoothBtn">Сгладить</button>
+          </div>
+
+          <div class="tool">
+            <div class="tool-head">
+              <span>Упрощение</span>
+            </div>
+            <label class="field">
+              <span>Оставить треугольников: <b id="simplifyPctVal">50</b>%</span>
+              <input type="range" id="simplifyPct" min="5" max="90" step="5" value="50" />
+            </label>
+            <button class="btn btn-block" id="simplifyBtn">Упростить</button>
+          </div>
+
+          <div class="row">
+            <button class="btn btn-ghost" id="undoBtn" disabled>Отменить <kbd>U</kbd></button>
+            <button class="btn btn-ghost" id="resetBtn" disabled>Сброс</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Кисть-ластик</h2>
+          <label class="check">
+            <input type="checkbox" id="brushToggle" />
+            <span>Режим кисти <kbd>B</kbd></span>
+          </label>
+          <label class="field">
+            <span>Радиус: <b id="brushSizeVal">3</b>% диагонали <span class="muted" id="brushSizeMm"></span></span>
+            <input type="range" id="brushSize" min="0.5" max="20" step="0.5" value="3" />
+          </label>
+          <p class="hint" id="brushHint">Зажмите ЛКМ и проведите по лишнему участку — при отпускании он удалится. Вращение — правой кнопкой или колесом.</p>
+        </section>
+
+        <section class="panel">
+          <h2>Разрез плоскостью</h2>
+          <label class="check">
+            <input type="checkbox" id="cropToggle" disabled />
+            <span>Показать плоскость разреза</span>
+          </label>
+          <div class="crop-controls" id="cropControls" hidden>
+            <div class="seg" role="group" aria-label="Ось разреза">
+              <button type="button" class="seg-btn is-active" data-crop-axis="x">X</button>
+              <button type="button" class="seg-btn" data-crop-axis="y">Y</button>
+              <button type="button" class="seg-btn" data-crop-axis="z">Z</button>
+            </div>
+            <label class="field">
+              <span>Положение плоскости: <b id="cropPosVal">50</b>%</span>
+              <input type="range" id="cropPos" min="0" max="100" step="0.5" value="50" />
+            </label>
+            <p class="hint">Стрелка на плоскости указывает «эту часть» — сторону, с которой плоскость оставляет модель.</p>
+            <label class="check">
+              <input type="checkbox" id="cropCap" checked />
+              <span>Зашивать срез плоской крышкой</span>
+            </label>
+            <div class="row crop-actions">
+              <button class="btn btn-accent" id="cropKeepBtn">Оставить эту часть</button>
+              <button class="btn" id="cropRemoveBtn">Удалить эту часть</button>
+            </div>
+            <p class="hint" id="cropHint"></p>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Измерения</h2>
+          <label class="check">
+            <input type="checkbox" id="measureToggle" />
+            <span>Режим измерения <kbd>M</kbd></span>
+          </label>
+          <p class="hint" id="measureHint">Включите режим измерения и кликните две точки на модели.</p>
+          <ul class="measure-list" id="measureList"></ul>
+          <button class="btn btn-ghost btn-block" id="clearMeasuresBtn">Очистить измерения</button>
+          <div class="calibrate-box" id="calibrateBox" hidden>
+            <label class="field">
+              <span>Масштаб по измерению</span>
+              <select id="calMeasureSelect"></select>
+            </label>
+            <label class="field">
+              <span>Реальный размер, <span id="calUnitLabel">мм</span></span>
+              <div class="inline-field">
+                <input type="number" id="calTargetSize" min="0.001" step="0.1" />
+                <button class="btn" id="calApplyBtn" type="button">Применить</button>
+              </div>
+            </label>
+            <p class="hint">Укажите реальный размер выбранного отрезка — модель пропорционально масштабируется, объём и масса пересчитаются.</p>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Трансформация</h2>
+          <button class="btn btn-accent btn-block" id="smartOrientBtn" title="Выровнять по минимальному габаритному боксу и поставить на пол">Поставить ровно</button>
+          <p class="hint">Автоматически выберет ориентацию по минимальному описанному боксу и поставит модель на пол.</p>
+
+          <div class="transform-block">
+            <div class="tool-head">
+              <span>Габариты, <span class="size-unit-label">мм</span></span>
+              <span class="muted" id="sizeSummary"></span>
+            </div>
+            <div class="size-grid">
+              <label class="field">
+                <span>X · ширина</span>
+                <input type="number" id="sizeXInput" min="0.001" step="0.1" inputmode="decimal" />
+              </label>
+              <label class="field">
+                <span>Y · высота</span>
+                <input type="number" id="sizeYInput" min="0.001" step="0.1" inputmode="decimal" />
+              </label>
+              <label class="field">
+                <span>Z · глубина</span>
+                <input type="number" id="sizeZInput" min="0.001" step="0.1" inputmode="decimal" />
+              </label>
+            </div>
+            <label class="check">
+              <input type="checkbox" id="sizeLock" checked />
+              <span>Сохранять пропорции</span>
+            </label>
+            <button class="btn btn-block" id="applySizeBtn" type="button">Применить размер</button>
+            <p class="hint">Задайте реальный размер скана, например высоту 120 мм — остальные габариты пересчитаются. Для точной калибровки можно использовать измерение.</p>
+          </div>
+
+          <div class="transform-block">
+            <div class="tool-head">
+              <span>Поворот</span>
+            </div>
+            <div class="transform-grid">
+              <button class="btn" data-rotate="x">X +90°</button>
+              <button class="btn" data-rotate="y">Y +90°</button>
+              <button class="btn" data-rotate="z">Z +90°</button>
+            </div>
+            <label class="check">
+              <input type="checkbox" id="rotateToggle" disabled />
+              <span>Ручной поворот <kbd>R</kbd></span>
+            </label>
+            <p class="hint" id="rotateHint">Включите и тяните модель левой кнопкой мыши в любую сторону — она повернётся вокруг своего центра. Правая кнопка — вращение камеры, колесо — масштаб.</p>
+          </div>
+
+          <div class="transform-block">
+            <div class="tool-head">
+              <span>Сдвиг, <span class="size-unit-label">мм</span></span>
+            </div>
+            <div class="size-grid">
+              <label class="field">
+                <span>X</span>
+                <input type="number" id="shiftX" value="0" step="0.1" inputmode="decimal" />
+              </label>
+              <label class="field">
+                <span>Y</span>
+                <input type="number" id="shiftY" value="0" step="0.1" inputmode="decimal" />
+              </label>
+              <label class="field">
+                <span>Z</span>
+                <input type="number" id="shiftZ" value="0" step="0.1" inputmode="decimal" />
+              </label>
+            </div>
+            <button class="btn btn-block" id="shiftBtn" type="button">Сдвинуть</button>
+          </div>
+
+          <div class="row">
+            <button class="btn btn-ghost" id="centerBtn">В центр</button>
+            <button class="btn btn-ghost" id="floorBtn">На пол (Y=0)</button>
+          </div>
+
+          <div class="transform-block">
+            <label class="field">
+              <span>Равномерный масштаб ×</span>
+              <div class="inline-field">
+                <input type="number" id="scaleFactor" value="1" min="0.0001" step="0.1" />
+                <button class="btn" id="scaleBtn">Применить</button>
+              </div>
+            </label>
+            <p class="hint">Например, 0.1 — уменьшить в 10 раз, 25.4 — перевести дюймы в мм.</p>
+          </div>
+
+          <div class="transform-block">
+            <div class="tool-head">
+              <span>Единицы файла → мм</span>
+            </div>
+            <div class="inline-field">
+              <select id="fileUnitSelect" aria-label="Единицы в исходном файле">
+                <option value="mm">Миллиметры</option>
+                <option value="cm">Сантиметры (×10)</option>
+                <option value="m">Метры (×1000)</option>
+                <option value="in">Дюймы (×25.4)</option>
+              </select>
+              <button class="btn" id="convertUnitBtn" type="button">Пересчитать</button>
+            </div>
+            <p class="hint">Если сканер сохранил координаты не в миллиметрах, пересчитайте их в мм — экспорт и печать будут в правильном размере.</p>
+          </div>
+        </section>
+
+        <section class="panel">
+          <h2>Экспорт</h2>
+          <div class="export-grid">
+            <button class="btn" data-export="stl" disabled>STL</button>
+            <button class="btn" data-export="3mf" disabled>3MF</button>
+            <button class="btn" data-export="obj" disabled>OBJ</button>
+            <button class="btn" data-export="ply" disabled>PLY</button>
+            <button class="btn" data-export="glb" disabled>GLB</button>
+          </div>
+          <label class="field">
+            <span>Кодировка STL</span>
+            <select id="stlEncoding">
+              <option value="binary">Бинарный (компактный)</option>
+              <option value="ascii">ASCII (текстовый)</option>
+            </select>
+          </label>
+          <div class="export-options">
+            <label class="check">
+              <input type="checkbox" id="snapshotTransparent" />
+              <span>PNG с прозрачным фоном</span>
+            </label>
+            <label class="field snapshot-bg-field" id="snapshotBgField">
+              <span>Цвет фона снимка</span>
+              <input type="color" id="snapshotBg" value="#ffffff" />
+            </label>
+            <label class="check">
+              <input type="checkbox" id="snapshot2x" />
+              <span>PNG в 2×</span>
+            </label>
+            <button class="btn btn-block" id="snapshotPanelBtn" type="button" disabled>Снимок PNG</button>
+          </div>
+          <p class="hint">Для прозрачного PNG сетка и подсветка отверстий скрываются. Цвет фона применяется к непрозрачным снимкам. Автосохранение сессии — в IndexedDB браузера.</p>
+          <p class="hint autosave-hint" id="autosaveHint">Автосохранение включено: модель восстановится после перезагрузки.</p>
+        </section>
+      </aside>
+
+      <main class="viewport" id="viewport">
+        <canvas id="canvas"></canvas>
+        <div class="labels" id="labels"></div>
+
+        <div class="hole-card" id="holeCard" hidden>
+          <div class="hole-card-head">
+            <span class="hole-card-title" id="holeCardTitle">Дырка</span>
+            <button type="button" class="hole-card-close" id="holeCardClose" title="Закрыть" aria-label="Закрыть">×</button>
+          </div>
+          <p class="hole-card-meta" id="holeCardMeta"></p>
+          <label class="check hole-card-check">
+            <input type="checkbox" id="holeCardSmooth" checked />
+            <span>Сглаживать заплату</span>
+          </label>
+          <div class="hole-card-actions">
+            <button type="button" class="btn btn-accent" id="holeFillBtn">Зашить только эту</button>
+            <button type="button" class="btn btn-ghost" id="holeFitBtn">Вся модель</button>
+          </div>
+        </div>
+
+        <div class="compare-switch" id="compareSwitch" hidden role="group" aria-label="Сравнение с исходной моделью">
+          <button type="button" class="compare-btn is-active" data-compare="after">Стало</button>
+          <button type="button" class="compare-btn" data-compare="before">Было</button>
+          <span class="compare-hold"><kbd>C</kbd> удерживайте</span>
+        </div>
+
+        <div class="empty-state" id="emptyState">
+          <div class="empty-icon">⬡</div>
+          <h3>Перетащите 3D-скан сюда</h3>
+          <p>STL, OBJ, PLY, GLB · несколько файлов сразу — пакетная обработка · всё локально в браузере</p>
+          <button class="btn btn-primary" id="emptyOpenBtn">Выбрать файл</button>
+        </div>
+        <div class="busy" id="busy" hidden>
+          <div class="busy-box">
+            <div class="busy-row">
+              <div class="spinner"></div>
+              <span id="busyText">Обработка…</span>
+            </div>
+            <div class="busy-progress" id="busyProgress" hidden>
+              <div class="progress-track"><div class="progress-bar" id="busyProgressBar"></div></div>
+              <span class="busy-progress-pct" id="busyProgressPct">0%</span>
+            </div>
+            <button class="btn busy-cancel" id="busyCancelBtn" type="button" hidden>Отмена</button>
+          </div>
+        </div>
+        <div class="drop-overlay" id="dropOverlay" hidden>
+          <div>Отпустите файл, чтобы открыть, или несколько — для пакетной обработки</div>
+        </div>
+      </main>
+    </div>
+    <div class="modal-backdrop" id="resetModal" hidden role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">
+      <div class="modal-card">
+        <h3 id="resetModalTitle">Сбросить страницу?</h3>
+        <p>Будут удалены загруженная модель, история изменений, измерения, пакет, все параметры и сохранённая сессия в браузере. Страница вернётся в начальное состояние.</p>
+        <div class="modal-actions">
+          <button class="btn" id="resetCancelBtn" type="button">Отмена</button>
+          <button class="btn btn-danger" id="resetConfirmBtn" type="button">Сбросить всё</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
