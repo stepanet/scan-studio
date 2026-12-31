@@ -209,6 +209,19 @@ body.is-busy {
   font-weight: 600;
 }
 
+/* Карточка «Модель» остаётся на месте при прокрутке меню. */
+.sidebar > .panel.model-panel {
+  position: sticky;
+  top: -12px; /* компенсирует padding .sidebar, чтобы карточка вставала вплотную к топбару */
+  z-index: 4;
+  flex: 0 0 auto;
+  max-height: calc(100% - 4px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.1), var(--panel-shadow);
+}
+
 .stats {
   margin: 0;
   display: flex;
@@ -1524,6 +1537,13 @@ body.is-busy .sidebar {
     width: min(330px, calc(100vw - 24px));
     min-width: 0;
     flex: 0 0 auto;
+  }
+
+  .sidebar > .panel.model-panel {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    box-shadow: var(--panel-shadow);
   }
 
   .file-name {

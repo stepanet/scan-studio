@@ -72,10 +72,12 @@ export function callGeometryWorker(op, payload, { onProgress, signal } = {}) {
     const entry = { resolve, reject, onProgress, signal: signal || null, onAbort: null };
     if (signal) {
       entry.onAbort = () => {
-        if (pending.has(id)) {
-          pending.delete(id);
-          reject(makeAbortError());
-        }
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(makeAbortError());
+        // Вычисление в воркере не прерывается по сигналу — надёжнее
+        // завершить воркер и пересоздать его при следующей операции.
+        terminateGeometryWorker('Операция отменена');
       };
       signal.addEventListener('abort', entry.onAbort, { once: true });
     }

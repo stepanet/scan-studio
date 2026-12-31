@@ -5,9 +5,6 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-import { OBJExporter } from 'three/addons/exporters/OBJExporter.js';
-import { PLYExporter } from 'three/addons/exporters/PLYExporter.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
@@ -16,10 +13,8 @@ import {
   boundingSize,
   boundingDiagonal,
   countTriangles,
-  computeMetrics,
   cloneClean,
   analyzeMesh,
-  getHoleHighlight,
   removeTriangles,
   transformGeometry,
 } from './geometry.js';
@@ -27,8 +22,13 @@ import {
   serializeGeometry,
   deserializeGeometry,
 } from './mesh-transfer.js';
-import { callGeometryWorker, terminateGeometryWorker } from './worker-client.js';
-import { makeZip, build3MF } from './exporters.js';
+import { terminateGeometryWorker } from './worker-client.js';
+import { runGeometryOp } from './geometry-ops.js';
+import { blobToBytes, downloadBlob, canvasToPngBlob } from './download.js';
+import { batchReportRow, buildBatchReportCsv } from './batch-report.js';
+import { makeZip } from './exporters.js';
+import { initTheme, getTheme } from './theme.js';
+import { writeSessionCurrent, writeSessionOriginal, readSession, clearSession } from './session-store.js';
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
@@ -41,7 +41,6 @@ const busyText = $('busyText');
 const dropOverlay = $('dropOverlay');
 const fileInput = $('fileInput');
 const fileNameEl = $('fileName');
-const sidebarButtons = () => Array.from(document.querySelectorAll('.sidebar button'));
 
 // ---------- Scene ----------
 const scene = new THREE.Scene();
@@ -77,6 +76,16 @@ controls.screenSpacePanning = true;
 controls.minZoom = 0.05;
 controls.maxZoom = 40;
 
+// Рендер по требованию: кадры рисуются только при изменениях сцены.
+let frameHandle = 0;
+let frameActive = false;
+let needsRender = true;
+function requestRender() {
+  needsRender = true;
+  if (!frameActive && !frameHandle) frameHandle = requestAnimationFrame(animate);
+}
+controls.addEventListener('change', requestRender);
+
 const material = new THREE.MeshStandardMaterial({
   color: 0xc7d0dd,
   roughness: 0.8,
@@ -99,7 +108,6 @@ let lastClosed = false;
 let lastNonManifold = 0;
 const SUPPORTED_EXTS = ['stl', 'obj', 'ply', 'glb', 'gltf'];
 const BATCH_TARGET_TRIS = 100000;
-const THEME_KEY = 'scan-studio-theme';
 const UNIT_KEY = 'scan-studio-unit';
 const UNIT_FACTORS = { mm: 1, cm: 10, in: 25.4 };
 const UNIT_SYMBOLS = { mm: 'мм', cm: 'см', in: 'in' };
@@ -148,7 +156,7 @@ const THEME_SCENE = {
     crop: 0x0071e3,
   },
 };
-let currentTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+let currentTheme = getTheme();
 
 // ---------- Hole highlight ----------
 const holeGroup = new THREE.Group();
@@ -239,6 +247,7 @@ function clearMeasurements() {
   }
   updateMeasureHint();
   updateCalibrationUi();
+  requestRender();
 }
 
 function removeMeasurement(id) {
@@ -252,6 +261,7 @@ function removeMeasurement(id) {
   measurements.splice(idx, 1);
   updateMeasureHint();
   updateCalibrationUi();
+  requestRender();
 }
 
 function formatDistance(d) {
@@ -384,6 +394,7 @@ function addMeasurement(a, b) {
 
   measurements.push({ id, a: a.clone(), b: b.clone(), line, markers, label, item, distance });
   updateCalibrationUi();
+  requestRender();
 }
 
 function handleMeasureClick(event) {
@@ -408,6 +419,7 @@ function handleMeasureClick(event) {
     addMeasurement(first, point);
   }
   updateMeasureHint();
+  requestRender();
 }
 
 // Клик отличается от вращения/панорамирования по смещению указателя.
@@ -472,6 +484,7 @@ function clearSelectedHoleLine() {
     holeGroup.remove(selectedHoleLine);
     selectedHoleLine.geometry.dispose();
     selectedHoleLine = null;
+    requestRender();
   }
 }
 
@@ -523,6 +536,7 @@ function focusHole(loop) {
     near,
     far,
   };
+  requestRender();
 }
 
 function selectHole(index) {
@@ -557,6 +571,7 @@ function selectHole(index) {
   $('holeCardMeta').textContent = `Контур: ${loop.edges} рёбер · периметр ${formatLength(loop.perimeter)}`;
   $('holeCard').hidden = false;
   focusHole(loop);
+  requestRender();
 }
 
 async function fillSelectedHole() {
@@ -565,19 +580,19 @@ async function fillSelectedHole() {
   if (!loop) return;
   const holeNumber = selectedHoleIndex + 1;
   const smooth = $('holeCardSmooth').checked;
-  await withBusy('Зашивание отверстия…', async () => {
+  await withBusy('Зашивание отверстия…', async ({ signal }) => {
     const res = await runGeometryOp(
       'fillSingleHole',
       currentGeometry,
       { targetCenter: loop.center.toArray(), smoothPatch: smooth },
-      { onProgress: (p, label) => setBusyProgress(p, label ? `Зашивание: ${label.toLowerCase()}` : undefined) },
+      { onProgress: (p, label) => setBusyProgress(p, label ? `Зашивание: ${label.toLowerCase()}` : undefined), signal },
     );
     if (!res.filled) {
       if (res.geometry) res.geometry.dispose();
       toast('Не удалось зашить это отверстие', true);
       return;
     }
-    applyEdit(res.geometry);
+    applyEdit(res.geometry, res.analysis);
     let msg = `Дырка ${holeNumber} зашита: +${res.trianglesAdded.toLocaleString('ru-RU')} тр.`;
     if (res.smoothed) msg += ', заплата сглажена';
     toast(msg);
@@ -670,6 +685,7 @@ function setProjectionMode(mode) {
   controls.update();
   projectionMode = next;
   syncProjectionUi();
+  requestRender();
 }
 
 function cameraViewDirection(view) {
@@ -713,6 +729,7 @@ function setCameraView(view) {
     near: Math.max(distance / 1000, 0.0001),
     far: Math.max(distance * 1000, 1000),
   };
+  requestRender();
 }
 
 function fitCamera() {
@@ -747,6 +764,7 @@ function fitCamera() {
   controls.update();
 
   markerRadius = Math.max(radius * 0.008, 1e-5);
+  requestRender();
 }
 
 function rebuildGrid() {
@@ -770,6 +788,7 @@ function rebuildGrid() {
   grid.position.set((box.min.x + box.max.x) / 2, box.min.y, (box.min.z + box.max.z) / 2);
   grid.visible = $('gridToggle').checked;
   scene.add(grid);
+  requestRender();
 }
 
 function applySceneTheme(theme) {
@@ -789,6 +808,7 @@ function applySceneTheme(theme) {
   if (cropBorderMaterial) cropBorderMaterial.color.setHex(t.crop);
   if (cropArrowMaterial) cropArrowMaterial.color.setHex(t.crop);
   rebuildGrid();
+  requestRender();
 }
 
 // ---------- Stats / UI ----------
@@ -881,36 +901,123 @@ function renderMetricValues() {
   }
 }
 
-function updateMetricsDisplay() {
-  if (!currentGeometry) {
-    lastMetrics = null;
-    lastClosed = false;
-    lastNonManifold = 0;
-    renderMetricValues();
+function renderHealth(info) {
+  const statusEl = $('healthStatus');
+  const badge = $('holeBadge');
+  if (!currentGeometry || !info) {
+    statusEl.className = 'health-status';
+    $('healthStatusText').textContent = 'Загрузите модель';
+    $('healthParts').textContent = '—';
+    $('healthHoles').textContent = '—';
+    $('healthNonManifold').textContent = '—';
+    badge.hidden = true;
     return;
   }
-  lastMetrics = computeMetrics(currentGeometry);
-  renderMetricValues();
+  $('healthParts').textContent = info.components.toLocaleString('ru-RU');
+  $('healthHoles').textContent = info.holes.toLocaleString('ru-RU');
+  $('healthNonManifold').textContent = info.nonManifoldEdges.toLocaleString('ru-RU');
+  badge.textContent = info.holes.toLocaleString('ru-RU');
+  badge.hidden = info.holes === 0;
+
+  if (info.watertight) {
+    statusEl.className = 'health-status is-ok';
+    $('healthStatusText').textContent = 'Замкнутая (герметичная)';
+  } else if (info.nonManifoldEdges > 0) {
+    statusEl.className = 'health-status is-bad';
+    $('healthStatusText').textContent = 'Есть неманифолдные рёбра';
+  } else if (info.boundaryEdges > 0) {
+    statusEl.className = 'health-status is-warn';
+    $('healthStatusText').textContent = 'Открытая: есть отверстия';
+  } else {
+    statusEl.className = 'health-status is-warn';
+    $('healthStatusText').textContent = 'Проверьте геометрию';
+  }
 }
 
-function updateStats() {
+/** Синхронный запасной расчёт (используется, когда модель удалена). */
+function updateHealth() {
+  if (!currentGeometry) {
+    renderHealth(null);
+    return null;
+  }
+  const info = analyzeMesh(currentGeometry);
+  renderHealth(info);
+  return info;
+}
+
+function updateBasicStats() {
   if (!currentGeometry) return;
   const size = boundingSize(currentGeometry);
   $('statTriangles').textContent = countTriangles(currentGeometry).toLocaleString('ru-RU');
   $('statVertices').textContent = currentGeometry.getAttribute('position').count.toLocaleString('ru-RU');
   $('statSize').textContent = `${fmtNum(lengthValue(size.x))} × ${fmtNum(lengthValue(size.y))} × ${fmtNum(lengthValue(size.z))} ${UNIT_SYMBOLS[displayUnit]}`;
   $('statFormat').textContent = `${sourceFormat || '—'}${currentGeometry.getAttribute('color') ? ' · цвет' : ''}`;
-  const info = updateHealth();
   syncSizeInputs();
+  updateBrushSizeHint();
+}
+
+/** Применяет готовый анализ из воркера: здоровье, метрики и подсветку дырок. */
+function applyAnalysis(analysis) {
+  if (!currentGeometry || !analysis) return;
+  const info = analysis.info || null;
+  lastMetrics = analysis.metrics || null;
   // Объём и масса считаются для любой закрытой поверхности (нет граничных
   // рёбер/отверстий). Неманифолдные рёбра, которые может оставить упрощение
   // или сшивка, не мешают расчёту — показываем значение как оценку.
   lastClosed = !!(info && info.triangles > 0 && info.boundaryEdges === 0 && info.holes === 0);
   lastNonManifold = info ? info.nonManifoldEdges : 0;
-  updateMetricsDisplay();
-  rebuildHoleHighlight();
+  renderHealth(info);
+  renderMetricValues();
+  rebuildHoleHighlight(analysis.highlight);
   updateBrushSizeHint();
   if (cropMode) updateCropPlane();
+  requestRender();
+}
+
+let analysisSeq = 0;
+
+/** Показывает «Анализ…» и просит воркер посчитать анализ в фоне. */
+function setAnalysisPending(geometry) {
+  const seq = ++analysisSeq;
+  lastMetrics = null;
+  lastClosed = false;
+  lastNonManifold = 0;
+  renderMetricValues();
+  const statusEl = $('healthStatus');
+  if (statusEl) statusEl.className = 'health-status';
+  if ($('healthStatusText')) $('healthStatusText').textContent = 'Анализ модели…';
+  if ($('healthParts')) $('healthParts').textContent = '…';
+  if ($('healthHoles')) $('healthHoles').textContent = '…';
+  if ($('healthNonManifold')) $('healthNonManifold').textContent = '…';
+  clearHoleHighlight();
+  runGeometryOp('analyze', geometry, {}, {}).then((res) => {
+    if (seq !== analysisSeq || geometry !== currentGeometry) return;
+    applyAnalysis(res.analysis);
+  }).catch((err) => {
+    if (err && err.name === 'AbortError') {
+      // Воркер мог быть остановлен отменой другой операции — повторяем анализ.
+      if (seq === analysisSeq && geometry === currentGeometry) {
+        setTimeout(() => {
+          if (seq === analysisSeq && geometry === currentGeometry) setAnalysisPending(geometry);
+        }, 0);
+      }
+      return;
+    }
+    if (seq !== analysisSeq || geometry !== currentGeometry) return;
+    console.warn('Не удалось проанализировать модель', err);
+  });
+}
+
+function updateStats(analysis = null) {
+  if (!currentGeometry) return;
+  updateBasicStats();
+  if (analysis) {
+    analysisSeq++;
+    applyAnalysis(analysis);
+  } else {
+    setAnalysisPending(currentGeometry);
+  }
+  requestRender();
 }
 
 function clearHoleHighlight() {
@@ -926,11 +1033,10 @@ function clearHoleHighlight() {
   holeGroup.visible = false;
 }
 
-function rebuildHoleHighlight() {
+function rebuildHoleHighlight(highlight) {
   clearHoleHighlight();
-  if (!currentGeometry) return;
-  const data = getHoleHighlight(currentGeometry);
-  if (!data.holes) return;
+  if (!currentGeometry || !highlight || !highlight.holes) return;
+  const data = highlight;
 
   // Сортируем по периметру: крупные дырки получают подписи первыми,
   // а мелкие при большом количестве не перегружают DOM.
@@ -996,9 +1102,10 @@ function rebuildHoleHighlight() {
     });
     labelsEl.appendChild(label);
 
+    const n = data.normals[idx];
     holeLoops.push({
       center,
-      normal: data.normals[idx],
+      normal: Array.isArray(n) ? new THREE.Vector3().fromArray(n) : (n ? n.clone() : new THREE.Vector3(0, 0, 1)),
       pts,
       perimeter,
       edges: count,
@@ -1025,41 +1132,6 @@ function rebuildHoleHighlight() {
   holeGroup.visible = $('holesToggle').checked;
 }
 
-function updateHealth() {
-  const statusEl = $('healthStatus');
-  const badge = $('holeBadge');
-  if (!currentGeometry) {
-    statusEl.className = 'health-status';
-    $('healthStatusText').textContent = 'Загрузите модель';
-    $('healthParts').textContent = '—';
-    $('healthHoles').textContent = '—';
-    $('healthNonManifold').textContent = '—';
-    badge.hidden = true;
-    return null;
-  }
-  const info = analyzeMesh(currentGeometry);
-  $('healthParts').textContent = info.components.toLocaleString('ru-RU');
-  $('healthHoles').textContent = info.holes.toLocaleString('ru-RU');
-  $('healthNonManifold').textContent = info.nonManifoldEdges.toLocaleString('ru-RU');
-  badge.textContent = info.holes.toLocaleString('ru-RU');
-  badge.hidden = info.holes === 0;
-
-  if (info.watertight) {
-    statusEl.className = 'health-status is-ok';
-    $('healthStatusText').textContent = 'Замкнутая (герметичная)';
-  } else if (info.nonManifoldEdges > 0) {
-    statusEl.className = 'health-status is-bad';
-    $('healthStatusText').textContent = 'Есть неманифолдные рёбра';
-  } else if (info.boundaryEdges > 0) {
-    statusEl.className = 'health-status is-warn';
-    $('healthStatusText').textContent = 'Открытая: есть отверстия';
-  } else {
-    statusEl.className = 'health-status is-warn';
-    $('healthStatusText').textContent = 'Проверьте геометрию';
-  }
-  return info;
-}
-
 function updateUiState() {
   const hasModel = !!mesh;
   for (const btn of document.querySelectorAll('.sidebar button')) {
@@ -1073,7 +1145,7 @@ function updateUiState() {
   updateBatchUi();
 }
 
-function applyGeometry(geo, { clearHistory = false } = {}) {
+function applyGeometry(geo, { clearHistory = false, analysis = null } = {}) {
   if (clearHistory) {
     for (const h of history) h.dispose();
     history = [];
@@ -1102,18 +1174,26 @@ function applyGeometry(geo, { clearHistory = false } = {}) {
   if (brushRing) brushRing.visible = false;
   resetPrintCheck();
   rebuildGrid();
-  updateStats();
+  updateStats(analysis);
   updateUiState();
   queueSessionSave();
+  requestRender();
 }
 
-function applyEdit(newGeometry) {
+const HISTORY_TRIS_BUDGET = 2_000_000;
+
+function applyEdit(newGeometry, analysis = null) {
   history.push(currentGeometry);
-  if (history.length > MAX_HISTORY) {
+  // Ограничиваем историю и по числу шагов, и по суммарному объёму геометрии,
+  // чтобы тяжёлые сканы не держали в памяти сотни мегабайт.
+  let totalTris = 0;
+  for (const g of history) totalTris += countTriangles(g);
+  while (history.length > MAX_HISTORY || (history.length > 1 && totalTris > HISTORY_TRIS_BUDGET)) {
     const old = history.shift();
+    totalTris -= countTriangles(old);
     if (old !== originalGeometry) old.dispose();
   }
-  applyGeometry(newGeometry);
+  applyGeometry(newGeometry, { analysis });
 }
 
 // ---------- File parsing ----------
@@ -1222,7 +1302,7 @@ async function parseAndWeldFile(file, onProgress) {
     welded.dispose();
     throw new Error('Модель пустая или повреждена');
   }
-  return { geo: welded, format };
+  return { geo: welded, format, analysis: res.analysis || null };
 }
 
 let modelEpoch = 0;
@@ -1238,13 +1318,19 @@ async function loadFile(file) {
     toast('Дождитесь окончания пакетной обработки', true);
     return;
   }
-  modelEpoch++;
+  const epoch = ++modelEpoch;
 
   await withBusy('Загрузка и подготовка модели…', async () => {
     setBusyProgress(0.08, 'Загрузка и подготовка модели…');
-    const { geo: welded, format } = await parseAndWeldFile(file, (p, label) => {
+    const { geo: welded, format, analysis } = await parseAndWeldFile(file, (p, label) => {
+      if (epoch !== modelEpoch) return;
       setBusyProgress(0.15 + 0.25 * p, label ? `Загрузка: ${label.toLowerCase()}` : 'Загрузка и подготовка модели…');
     });
+    // Пока файл читался и склеивался, мог быть запущен другой файл или сброс.
+    if (epoch !== modelEpoch) {
+      welded.dispose();
+      return;
+    }
 
     if (batchItems.length) clearBatch({ silent: true });
 
@@ -1279,8 +1365,9 @@ async function loadFile(file) {
     if (cropMode) setCropMode(false);
 
     originalGeometry = cloneClean(welded);
+    originalNeedsSave = true;
     $('holesToggle').checked = true;
-    applyGeometry(welded);
+    applyGeometry(welded, { analysis });
     mesh.name = file.name;
 
     fileNameBase = file.name.replace(/\.[^.]+$/, '') || 'scan';
@@ -1330,6 +1417,7 @@ function undo() {
   updateStats();
   updateUiState();
   queueSessionSave();
+  requestRender();
 }
 
 // ---------- Print check ----------
@@ -1520,11 +1608,16 @@ async function resetPage() {
   batchRunning = false;
   batchAbort = false;
   resetBatchProgress();
-  clearTimeout(sessionSaveTimer);
-  sessionSaveTimer = null;
+  cancelScheduledSessionSave();
+  sessionPending = false;
+  sessionSuppressed = true;
+  originalNeedsSave = false;
+  originalSavedRef = null;
+  currentSavedRef = null;
+  serializedCurrent = null;
+  serializedCurrentRef = null;
   try {
-    const db = await openSessionDb();
-    await idbDelete(db, SESSION_STORE, SESSION_KEY);
+    await clearSession();
   } catch {
     // IndexedDB может быть недоступен
   }
@@ -1603,68 +1696,44 @@ async function resetPage() {
   updateUnitsHint();
   updateMeasureHint();
   updateUiState();
+  sessionSuppressed = false;
   setAutosaveHint('Автосохранение включено: модель восстановится после перезагрузки.');
+  requestRender();
   toast('Страница сброшена к начальному состоянию');
 }
 
 // ---------- Session autosave (IndexedDB) ----------
-const SESSION_DB_NAME = 'scan-studio-session';
-const SESSION_STORE = 'session';
-const SESSION_KEY = 'current';
-let sessionDbPromise = null;
+// Оригинал модели хранится отдельным ключом и пишется один раз после загрузки;
+// при редактировании сохраняется только текущая геометрия. Запись откладывается
+// до простоя, чтобы не конкурировать с рендером и геометрическими операциями.
 let sessionSaveTimer = null;
+let sessionIdleHandle = null;
+let sessionPending = false;
+let sessionSuppressed = false;
+let sessionSaveChain = Promise.resolve();
+let originalSavedRef = null;
+let currentSavedRef = null;
+let serializedCurrent = null;
+let serializedCurrentRef = null;
+let originalNeedsSave = false;
 
-function openSessionDb() {
-  if (sessionDbPromise) return sessionDbPromise;
-  sessionDbPromise = new Promise((resolve, reject) => {
-    if (typeof indexedDB === 'undefined') {
-      reject(new Error('IndexedDB недоступен'));
-      return;
-    }
-    const req = indexedDB.open(SESSION_DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(SESSION_STORE)) {
-        db.createObjectStore(SESSION_STORE, { keyPath: 'key' });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('IndexedDB: ошибка открытия'));
-    req.onblocked = () => reject(new Error('IndexedDB заблокирован'));
-  }).catch((err) => {
-    sessionDbPromise = null;
-    throw err;
-  });
-  return sessionDbPromise;
+function getSerializedCurrent() {
+  if (serializedCurrentRef !== currentGeometry || !serializedCurrent) {
+    serializedCurrent = serializeGeometry(currentGeometry);
+    serializedCurrentRef = currentGeometry;
+  }
+  return serializedCurrent;
 }
 
-function idbGet(db, store, key) {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readonly');
-    const req = tx.objectStore(store).get(key);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('IndexedDB: ошибка чтения'));
-  });
-}
-
-function idbPut(db, store, value) {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).put(value);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('IndexedDB: ошибка записи'));
-    tx.onabort = () => reject(tx.error || new Error('IndexedDB: запись отменена'));
-  });
-}
-
-function idbDelete(db, store, key) {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('IndexedDB: ошибка удаления'));
-    tx.onabort = () => reject(tx.error || new Error('IndexedDB: удаление отменено'));
-  });
+function cancelScheduledSessionSave() {
+  if (sessionSaveTimer) {
+    clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = null;
+  }
+  if (sessionIdleHandle && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(sessionIdleHandle);
+  }
+  sessionIdleHandle = null;
 }
 
 function setAutosaveHint(text) {
@@ -1672,63 +1741,96 @@ function setAutosaveHint(text) {
   if (hint) hint.textContent = text;
 }
 
-function queueSessionSave(delay = 300) {
-  if (!originalGeometry || !currentGeometry) return;
-  clearTimeout(sessionSaveTimer);
+function queueSessionSave(delay = 1200, { force = false } = {}) {
+  if (!originalGeometry || !currentGeometry || sessionSuppressed) return;
+  if (!force && !originalNeedsSave && originalSavedRef === originalGeometry && currentSavedRef === currentGeometry) {
+    return;
+  }
+  sessionPending = true;
+  cancelScheduledSessionSave();
   setAutosaveHint('Автосохранение: сохраняем…');
   sessionSaveTimer = setTimeout(() => {
     sessionSaveTimer = null;
-    saveSessionNow();
+    const run = () => {
+      sessionIdleHandle = null;
+      saveSessionNow();
+    };
+    if (typeof requestIdleCallback === 'function') {
+      sessionIdleHandle = requestIdleCallback(run, { timeout: 1500 });
+    } else {
+      run();
+    }
   }, delay);
 }
 
-async function saveSessionNow() {
-  if (!originalGeometry || !currentGeometry) return;
-  try {
-    const db = await openSessionDb();
-    const payload = {
-      key: SESSION_KEY,
-      version: 1,
-      savedAt: Date.now(),
-      meta: {
-        name: sourceName,
-        base: fileNameBase,
-        format: sourceFormat,
-        size: sourceSize,
-      },
-      original: serializeGeometry(originalGeometry),
-      current: serializeGeometry(currentGeometry),
-      camera: {
-        position: camera.position.toArray(),
-        target: controls.target.toArray(),
-        projection: projectionMode,
-      },
-      prefs: {
-        density: getDensity(),
-        material: $('materialSelect').value,
-      },
-    };
-    await idbPut(db, SESSION_STORE, payload);
-    const time = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-    setAutosaveHint(`Автосохранение: сохранено в ${time}`);
-  } catch (err) {
-    console.warn('Session autosave failed', err);
-    setAutosaveHint('Автосохранение недоступно в этом браузере.');
-  }
+function saveSessionNow() {
+  if (!originalGeometry || !currentGeometry) return sessionSaveChain;
+  const original = originalGeometry;
+  const current = currentGeometry;
+  const needsOriginal = originalNeedsSave || originalSavedRef !== original;
+  const meta = {
+    name: sourceName,
+    base: fileNameBase,
+    format: sourceFormat,
+    size: sourceSize,
+  };
+  const cameraData = {
+    position: camera.position.toArray(),
+    target: controls.target.toArray(),
+    projection: projectionMode,
+  };
+  const prefs = {
+    density: getDensity(),
+    material: $('materialSelect').value,
+  };
+
+  const task = async () => {
+    try {
+      if (sessionSuppressed || !originalGeometry || !currentGeometry) return;
+      if (originalGeometry !== original && currentGeometry !== current) return;
+      if (needsOriginal) {
+        if (originalGeometry !== original) return;
+        await writeSessionOriginal(serializeGeometry(original));
+        if (originalGeometry === original) {
+          originalNeedsSave = false;
+          originalSavedRef = original;
+        }
+      }
+      if (originalGeometry !== original || currentGeometry !== current) return;
+      const serialized = serializedCurrentRef === current && serializedCurrent
+        ? serializedCurrent
+        : serializeGeometry(current);
+      await writeSessionCurrent({ meta, camera: cameraData, prefs, current: serialized });
+      if (currentGeometry === current && originalGeometry === original) {
+        currentSavedRef = current;
+        sessionPending = false;
+        if (serializedCurrentRef === current) {
+          serializedCurrent = null;
+          serializedCurrentRef = null;
+        }
+      }
+      const time = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+      setAutosaveHint(`Автосохранение: сохранено в ${time}`);
+    } catch (err) {
+      console.warn('Session autosave failed', err);
+      setAutosaveHint('Автосохранение недоступно в этом браузере.');
+    }
+  };
+  sessionSaveChain = sessionSaveChain.then(task, task);
+  return sessionSaveChain;
 }
 
 function flushSessionSave() {
-  if (!sessionSaveTimer) return;
-  clearTimeout(sessionSaveTimer);
-  sessionSaveTimer = null;
+  // Досрочно сохраняем только при наличии реальных несохранённых изменений.
+  if (!sessionPending && !originalNeedsSave) return;
+  cancelScheduledSessionSave();
   saveSessionNow();
 }
 
 async function restoreSession() {
   const epochAtStart = modelEpoch;
   try {
-    const db = await openSessionDb();
-    const data = await idbGet(db, SESSION_STORE, SESSION_KEY);
+    const data = await readSession();
     if (!data || !data.current || !data.original) return;
     if (modelEpoch !== epochAtStart || mesh || batchItems.length) return;
     const current = deserializeGeometry(data.current);
@@ -1763,7 +1865,16 @@ async function restoreSession() {
     setRotateMode(false);
     if (cropMode) setCropMode(false);
     $('holesToggle').checked = true;
-    applyGeometry(current);
+    sessionSuppressed = true;
+    try {
+      applyGeometry(current);
+    } finally {
+      sessionSuppressed = false;
+    }
+    originalNeedsSave = false;
+    originalSavedRef = original;
+    currentSavedRef = current;
+    sessionPending = false;
     mesh.name = sourceName;
     fileNameEl.textContent = `${fileLabel(sourceName, sourceFormat, sourceSize)} · восстановлено`;
     emptyState.hidden = true;
@@ -1982,6 +2093,7 @@ function clearBatch({ silent = false } = {}) {
   for (const item of batchItems) {
     if (item.geometry) item.geometry.dispose();
     item.geometry = null;
+    item.analysis = null;
   }
   batchItems = [];
   updateBatchUi();
@@ -2032,7 +2144,7 @@ async function processBatch({ exportAfter = false } = {}) {
         setProgress(0.02, `Пакетная обработка ${i + 1} из ${pending.length}: ${item.name}`);
         await nextPaint();
         try {
-          const { geo: welded } = await parseAndWeldFile(item.file, (p, label) => {
+          const { geo: welded, analysis: weldedAnalysis } = await parseAndWeldFile(item.file, (p, label) => {
             setProgress(0.05 + 0.18 * p, label ? `Файл ${i + 1}/${pending.length}: ${item.name} — ${label.toLowerCase()}` : undefined);
           });
           if (batchAbort) throw Object.assign(new Error('Отменено'), { name: 'AbortError' });
@@ -2046,6 +2158,7 @@ async function processBatch({ exportAfter = false } = {}) {
           });
           if (batchAbort) throw Object.assign(new Error('Отменено'), { name: 'AbortError' });
           let working = fix.changed ? fix.geometry : welded;
+          let analysis = fix.changed ? fix.analysis : weldedAnalysis;
           if (fix.changed && working !== welded) welded.dispose();
           let simplified = false;
           const beforeWeb = countTriangles(working);
@@ -2063,10 +2176,12 @@ async function processBatch({ exportAfter = false } = {}) {
             }
             working.dispose();
             working = simp.geometry;
+            analysis = simp.analysis;
             simplified = true;
           }
           if (item.geometry) item.geometry.dispose();
           item.geometry = working;
+          item.analysis = analysis;
           item.originalTris = originalTris;
           item.finalTris = countTriangles(working);
           item.removedTris = fix.removedTris;
@@ -2126,63 +2241,6 @@ async function processBatch({ exportAfter = false } = {}) {
   }
 }
 
-async function blobToBytes(data) {
-  if (data instanceof Blob) return new Uint8Array(await data.arrayBuffer());
-  return data;
-}
-
-function csvCell(value) {
-  const s = value === null || value === undefined ? '' : String(value);
-  return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
-
-function csvNumber(n, digits = 2) {
-  if (!Number.isFinite(n)) return '';
-  return String(n.toFixed(digits)).replace('.', ',');
-}
-
-function batchReportRow(item, savedName, statusText) {
-  const geo = item.geometry;
-  const info = geo ? analyzeMesh(geo) : null;
-  const metrics = geo ? computeMetrics(geo) : { area: 0, volume: 0 };
-  const closed = !!(info && info.triangles > 0 && info.boundaryEdges === 0 && info.holes === 0);
-  const mass = closed ? (metrics.volume / 1000) * getDensity() : null;
-  return [
-    item.name,
-    item.format,
-    savedName,
-    item.originalTris,
-    info ? info.triangles : item.finalTris,
-    info ? info.holes : '',
-    info ? info.nonManifoldEdges : '',
-    csvNumber(metrics.area, 2),
-    closed ? csvNumber(metrics.volume, 2) : '',
-    mass !== null ? csvNumber(mass, 2) : '',
-    closed ? 'да' : 'нет',
-    statusText || 'ок',
-  ];
-}
-
-function buildBatchReportCsv(rows) {
-  const header = [
-    'Файл',
-    'Формат',
-    'Сохранённый файл',
-    'Треугольники было',
-    'Треугольники стало',
-    'Отверстия',
-    'Неманифолдные рёбра',
-    'Площадь, мм²',
-    'Объём, мм³',
-    'Масса, г',
-    'Замкнута',
-    'Статус',
-  ];
-  const lines = [header.map(csvCell).join(';')];
-  for (const row of rows) lines.push(row.map(csvCell).join(';'));
-  return `\ufeff${lines.join('\r\n')}\r\n`;
-}
-
 async function exportBatchItems({ base = 0, span = 1 } = {}) {
   const format = $('batchFormat').value || 'stl';
   const done = batchItems.filter((item) => item.status === 'done' && item.geometry);
@@ -2209,13 +2267,13 @@ async function exportBatchItems({ base = 0, span = 1 } = {}) {
       }
       usedNames.add(savedName.toLowerCase());
       entries.push({ name: savedName, data: await blobToBytes(file.data) });
-      rows.push(batchReportRow(item, savedName, 'ок'));
+      rows.push(batchReportRow(item, savedName, 'ок', getDensity()));
       exported++;
     } catch (err) {
       console.error('Batch export failed', item.name, err);
       failed++;
       const text = err && err.message ? err.message : String(err);
-      rows.push(batchReportRow(item, '', `ошибка: ${text}`));
+      rows.push(batchReportRow(item, '', `ошибка: ${text}`, getDensity()));
     }
   }
   if (batchAbort) return 0;
@@ -2267,49 +2325,31 @@ async function exportBatch() {
 }
 
 // ---------- Export ----------
-function downloadBlob(data, filename, mime) {
-  const blob = data instanceof Blob ? data : new Blob([data], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
-
 async function buildExportBlob(kind, geometry, title) {
-  if (kind === '3mf') {
-    const data = build3MF(geometry, title || fileNameBase || 'Scan Studio');
-    return { data, ext: '3mf', mime: 'model/3mf' };
-  }
-  const exportMesh = new THREE.Mesh(geometry, material.clone());
-  if (kind === 'stl') {
-    const ascii = $('stlEncoding').value === 'ascii';
-    const data = new STLExporter().parse(exportMesh, { binary: !ascii });
-    return { data, ext: 'stl', mime: ascii ? 'text/plain' : 'model/stl' };
-  }
-  if (kind === 'obj') {
-    return { data: new OBJExporter().parse(exportMesh), ext: 'obj', mime: 'text/plain' };
-  }
-  if (kind === 'ply') {
-    const data = await new Promise((resolve) => {
-      new PLYExporter().parse(exportMesh, resolve, { binary: true });
-    });
-    return { data, ext: 'ply', mime: 'application/octet-stream' };
-  }
   if (kind === 'glb') {
-    const data = await new GLTFExporter().parseAsync(exportMesh, { binary: true });
-    return { data, ext: 'glb', mime: 'model/gltf-binary' };
+    // GLTFExporter использует DOM/canvas, поэтому GLB собираем на главном потоке.
+    const exportMesh = new THREE.Mesh(geometry, material.clone());
+    try {
+      const data = await new GLTFExporter().parseAsync(exportMesh, { binary: true });
+      return { data, ext: 'glb', mime: 'model/gltf-binary' };
+    } finally {
+      exportMesh.material.dispose();
+    }
   }
-  throw new Error(`Неизвестный формат экспорта: ${kind}`);
+  // STL/OBJ/PLY/3MF сериализуются в Web Worker, не блокируя интерфейс.
+  const options = {
+    format: kind,
+    title: title || fileNameBase || 'Scan Studio',
+  };
+  if (kind === 'stl') options.ascii = $('stlEncoding').value === 'ascii';
+  const res = await runGeometryOp('export', geometry, options, {});
+  return { data: res.data, ext: res.ext, mime: res.mime };
 }
 
 async function exportModel(kind) {
   if (!mesh || !currentGeometry) return;
   await withBusy('Экспорт…', async () => {
-    const file = await buildExportBlob(kind, currentGeometry);
+    const file = await buildExportBlob(kind, currentGeometry, fileNameBase);
     const base = `${fileNameBase}_edited`;
     downloadBlob(file.data, `${base}.${file.ext}`, file.mime);
     let extra = '';
@@ -2352,34 +2392,30 @@ function resetBusyUi() {
 async function withBusy(text, fn, options = {}) {
   busyText.textContent = text;
   resetBusyUi();
+  let controller = null;
   if (options.cancelable) {
+    controller = new AbortController();
     const cancel = $('busyCancelBtn');
     if (cancel) cancel.hidden = false;
-    busyCancelHandler = options.onCancel || null;
+    busyCancelHandler = options.onCancel || (() => controller.abort());
   }
   busyEl.hidden = false;
   document.body.classList.add('is-busy');
   await nextPaint();
   try {
-    await fn();
+    await fn({ signal: controller ? controller.signal : undefined });
   } catch (err) {
-    console.error(err);
-    toast(err && err.message ? err.message : String(err), true);
+    if (err && err.name === 'AbortError') {
+      toast(err.message || 'Операция отменена');
+    } else {
+      console.error(err);
+      toast(err && err.message ? err.message : String(err), true);
+    }
   } finally {
     busyEl.hidden = true;
     document.body.classList.remove('is-busy');
     resetBusyUi();
   }
-}
-
-/** Запускает геометрическую операцию в Web Worker и возвращает результат с geometry. */
-async function runGeometryOp(op, geometry, options = {}, callbacks = {}) {
-  const payload = { geometry: serializeGeometry(geometry), options };
-  const res = await callGeometryWorker(op, payload, callbacks);
-  if (res && res.geometry) {
-    res.geometry = deserializeGeometry(res.geometry);
-  }
-  return res;
 }
 
 let toastTimer = null;
@@ -2565,6 +2601,7 @@ function finishBrushStroke(commit) {
   }
   strokeTris = null;
   clearBrushHighlight();
+  requestRender();
 }
 
 function setMeasureMode(enabled) {
@@ -2581,6 +2618,7 @@ function setMeasureMode(enabled) {
     pending = null;
   }
   updateMeasureHint();
+  requestRender();
 }
 
 function setBrushMode(enabled) {
@@ -2605,6 +2643,7 @@ function setBrushMode(enabled) {
   } else {
     updateBrushSizeHint();
   }
+  requestRender();
 }
 
 // Кисть перехватывает ЛКМ до OrbitControls (capture + stopImmediatePropagation).
@@ -2630,6 +2669,7 @@ canvas.addEventListener(
     } catch {
       // ignore
     }
+    requestRender();
   },
   true,
 );
@@ -2645,6 +2685,7 @@ canvas.addEventListener(
     );
     pointerDirty = true;
     pointerInside = true;
+    requestRender();
   },
   true,
 );
@@ -2653,6 +2694,7 @@ canvas.addEventListener('pointerleave', () => {
   if (!strokeActive) {
     pointerInside = false;
     pointerDirty = true;
+    requestRender();
   }
 });
 
@@ -2757,6 +2799,7 @@ function applyCompareView() {
   }
   showingOriginal = want;
   updateCompareUi();
+  requestRender();
 }
 
 function resetCompare() {
@@ -2838,6 +2881,7 @@ const cropCenter = new THREE.Vector3();
 function updateCropPlane() {
   if (!cropMode || !currentGeometry) {
     cropGroup.visible = false;
+    requestRender();
     return;
   }
   currentGeometry.computeBoundingBox();
@@ -2867,6 +2911,7 @@ function updateCropPlane() {
   cropArrow.position.set(0, -0.36 * planeSize, 0);
   cropGroup.visible = true;
   $('cropHint').textContent = `Плоскость ${cropAxis.toUpperCase()} = ${formatLength(cropValue)}. Стрелка указывает «эту часть».`;
+  requestRender();
 }
 
 function setCropMode(enabled) {
@@ -2892,6 +2937,7 @@ function setCropMode(enabled) {
     cropGroup.visible = false;
     $('cropHint').textContent = '';
   }
+  requestRender();
 }
 
 function setCropAxis(axis) {
@@ -2911,13 +2957,13 @@ async function applyCrop(keepPositive) {
   if (!currentGeometry || !cropMode) return;
   const axis = cropAxis;
   const value = cropValue;
-  await withBusy('Обрезка плоскостью…', async () => {
+  await withBusy('Обрезка плоскостью…', async ({ signal }) => {
     const cap = $('cropCap') && $('cropCap').checked;
     const res = await runGeometryOp(
       'crop',
       currentGeometry,
       { axis, value, keepPositive, cap },
-      { onProgress: (p, label) => setBusyProgress(p, label ? `Разрез: ${label.toLowerCase()}` : undefined) },
+      { onProgress: (p, label) => setBusyProgress(p, label ? `Разрез: ${label.toLowerCase()}` : undefined), signal },
     );
     if (!res.geometry) {
       toast('Нельзя удалить всю модель — сдвиньте плоскость', true);
@@ -2932,13 +2978,13 @@ async function applyCrop(keepPositive) {
     const finalGeo = res.geometry;
     const capped = res.capped || 0;
     setCropMode(false);
-    applyEdit(finalGeo);
+    applyEdit(finalGeo, res.analysis);
     rebuildGrid();
     fitCamera();
     let msg = `Разрез ${axis.toUpperCase()}: осталось ${kept.toLocaleString('ru-RU')} тр.`;
     if (capped) msg += ' · срез зашит';
     toast(msg);
-  });
+  }, { cancelable: true });
 }
 
 // ---------- Transforms ----------
@@ -3001,6 +3047,7 @@ function resetRotatePreview() {
     mesh.quaternion.identity();
     mesh.updateMatrixWorld(true);
   }
+  requestRender();
 }
 
 function cancelRotateDrag() {
@@ -3065,6 +3112,7 @@ function updateRotateDrag(e) {
   mesh.quaternion.copy(q);
   mesh.position.copy(pivot).sub(pivot.clone().applyQuaternion(q));
   mesh.updateMatrixWorld(true);
+  requestRender();
   return true;
 }
 
@@ -3253,9 +3301,10 @@ function convertFileUnit() {
 
 async function smartOrientModel() {
   if (!currentGeometry) return;
-  await withBusy('Подбор ровной ориентации…', async () => {
+  await withBusy('Подбор ровной ориентации…', async ({ signal }) => {
     const res = await runGeometryOp('smartOrient', currentGeometry, {}, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Ориентация: ${label.toLowerCase()}` : undefined),
+      signal,
     });
     const matrix = new THREE.Matrix4().fromArray(res.matrix);
     const e = matrix.elements;
@@ -3284,33 +3333,34 @@ async function smartOrientModel() {
       if (pct >= 1) msg += ` · бокс −${pct}%`;
     }
     applyMatrixTransform(matrix, msg);
-  });
+  }, { cancelable: true });
 }
 
 // ---------- Quick actions ----------
 async function autoFixScan() {
   if (!currentGeometry) return;
-  await withBusy('Автоисправление скана…', async () => {
+  await withBusy('Автоисправление скана…', async ({ signal }) => {
     const res = await runGeometryOp('autoFix', currentGeometry, {}, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Исправление: ${label.toLowerCase()}` : undefined),
+      signal,
     });
     if (!res.changed) {
       toast('Модель уже в порядке: шума и отверстий не найдено');
       return;
     }
-    applyEdit(res.geometry);
+    applyEdit(res.geometry, res.analysis);
     let msg = 'Исправлено:';
     if (res.removedTris) msg += ` шум — ${res.removedTris.toLocaleString('ru-RU')} тр.;`;
     if (res.holesFilled) msg += ` дырок — ${res.holesFilled};`;
     if (res.holesSkipped) msg += ` пропущено крупных — ${res.holesSkipped};`;
     msg += ' сглажено';
     toast(msg);
-  });
+  }, { cancelable: true });
 }
 
 async function repairAllScan() {
   if (!currentGeometry) return;
-  await withBusy('Полная починка модели…', async () => {
+  await withBusy('Полная починка модели…', async ({ signal }) => {
     const res = await runGeometryOp('repair', currentGeometry, {
       removeDegenerate: true,
       removeDuplicates: true,
@@ -3324,12 +3374,13 @@ async function repairAllScan() {
       smooth: false,
     }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Починка: ${label.replace(/^Починка:\s*/i, '').toLowerCase()}` : undefined),
+      signal,
     });
     if (!res.changed) {
       toast('Модель уже в порядке: дубликатов, неманифолдных рёбер и отверстий не найдено');
       return;
     }
-    applyEdit(res.geometry);
+    applyEdit(res.geometry, res.analysis);
     const s = res.stats;
     const parts = [];
     if (s.duplicates) parts.push(`дубликатов удалено: ${s.duplicates.toLocaleString('ru-RU')}`);
@@ -3342,7 +3393,7 @@ async function repairAllScan() {
     if (s.smoothed) parts.push('сглажено');
     if (!parts.length) parts.push('исправлена ориентация');
     toast(`Починено: ${parts.join(' · ')}`);
-  });
+  }, { cancelable: true });
 }
 
 async function optimizeForWeb() {
@@ -3353,30 +3404,21 @@ async function optimizeForWeb() {
     toast(`Модель уже лёгкая: ${before.toLocaleString('ru-RU')} треугольников`);
     return;
   }
-  await withBusy('Оптимизация для веба…', async () => {
+  await withBusy('Оптимизация для веба…', async ({ signal }) => {
     setBusyProgress(0.05, 'Оптимизация для веба…');
     const res = await runGeometryOp('simplify', currentGeometry, { keepFraction: target / before }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Оптимизация: ${label.toLowerCase()}` : undefined),
+      signal,
     });
     const geo = res.geometry;
-    applyEdit(geo);
+    applyEdit(geo, res.analysis);
     toast(
       `Готово для веба: ${before.toLocaleString('ru-RU')} → ${countTriangles(geo).toLocaleString('ru-RU')} треугольников`,
     );
-  });
+  }, { cancelable: true });
 }
 
-function dataUrlToBlob(dataUrl) {
-  const comma = dataUrl.indexOf(',');
-  const head = dataUrl.slice(0, comma);
-  const mime = head.slice(head.indexOf(':') + 1, head.indexOf(';')) || 'image/png';
-  const bin = atob(dataUrl.slice(comma + 1));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type: mime });
-}
-
-function saveSnapshot() {
+async function saveSnapshot() {
   if (!mesh) return;
   const scale = $('snapshot2x').checked ? 2 : 1;
   const transparent = $('snapshotTransparent').checked;
@@ -3391,7 +3433,7 @@ function saveSnapshot() {
   const wasHoleVisible = holeGroup.visible;
   const wasCropVisible = cropGroup.visible;
   const wasBackground = scene.background;
-  let dataUrl = null;
+  let blob = null;
 
   try {
     brushRing.visible = false;
@@ -3411,7 +3453,9 @@ function saveSnapshot() {
       renderer.setClearColor(bgColor, 1);
     }
     renderer.render(scene, camera);
-    dataUrl = canvas.toDataURL('image/png');
+    blob = await canvasToPngBlob(canvas);
+  } catch (err) {
+    console.error('Snapshot failed', err);
   } finally {
     brushRing.visible = wasRingVisible;
     if (grid) grid.visible = wasGridVisible;
@@ -3423,14 +3467,15 @@ function saveSnapshot() {
     renderer.setSize(prevSize.x, prevSize.y, false);
     setCameraAspect(w / h);
     renderer.render(scene, camera);
+    requestRender();
   }
 
-  if (!dataUrl) {
+  if (!blob) {
     toast('Не удалось сохранить снимок', true);
     return;
   }
   const suffix = scale === 2 ? '@2x' : '';
-  downloadBlob(dataUrlToBlob(dataUrl), `${fileNameBase}_snapshot${suffix}.png`, 'image/png');
+  downloadBlob(blob, `${fileNameBase}_snapshot${suffix}.png`, 'image/png');
   toast(
     transparent
       ? `Снимок PNG ${scale}× с прозрачным фоном сохранён`
@@ -3445,6 +3490,10 @@ fileInput.addEventListener('change', () => {
   const files = Array.from(fileInput.files || []);
   fileInput.value = '';
   if (!files.length) return;
+  if (!busyEl.hidden) {
+    toast('Дождитесь окончания текущей операции', true);
+    return;
+  }
   if (files.length > 1) addBatchFiles(files);
   else loadFile(files[0]);
 });
@@ -3473,6 +3522,10 @@ window.addEventListener('drop', (e) => {
   dropOverlay.hidden = true;
   const files = Array.from(e.dataTransfer.files || []);
   if (!files.length) return;
+  if (!busyEl.hidden) {
+    toast('Дождитесь окончания текущей операции', true);
+    return;
+  }
   const supported = files.filter(isSupportedFile);
   if (!supported.length) {
     toast('Формат файлов не поддерживается. Доступны: STL, OBJ, PLY, GLB, GLTF', true);
@@ -3484,6 +3537,7 @@ window.addEventListener('drop', (e) => {
 
 $('wireframeToggle').addEventListener('change', (e) => {
   material.wireframe = e.target.checked;
+  requestRender();
 });
 for (const btn of document.querySelectorAll('[data-camera-view]')) {
   btn.addEventListener('click', () => setCameraView(btn.dataset.cameraView));
@@ -3505,6 +3559,7 @@ $('resetModal').addEventListener('click', (e) => {
 });
 $('gridToggle').addEventListener('change', (e) => {
   if (grid) grid.visible = e.target.checked;
+  requestRender();
 });
 $('measureToggle').addEventListener('change', (e) => {
   setMeasureMode(e.target.checked);
@@ -3518,6 +3573,7 @@ $('rotateToggle').addEventListener('change', (e) => {
 $('holesToggle').addEventListener('change', (e) => {
   holeGroup.visible = hasHoles && e.target.checked && !showingOriginal;
   if (!e.target.checked) clearHoleSelection();
+  requestRender();
 });
 $('holeCardClose').addEventListener('click', clearHoleSelection);
 $('holeFitBtn').addEventListener('click', () => {
@@ -3553,6 +3609,7 @@ $('smartOrientBtn').addEventListener('click', smartOrientModel);
 $('brushSize').addEventListener('input', () => {
   updateBrushSizeHint();
   brushRing.scale.setScalar(brushWorldRadius);
+  requestRender();
 });
 $('clearMeasuresBtn').addEventListener('click', clearMeasurements);
 $('calMeasureSelect').addEventListener('change', () => updateCalibrationUi());
@@ -3587,11 +3644,14 @@ $('displayUnit').addEventListener('change', (e) => {
     targetEl.value = String(Number(lengthValue(targetMm).toFixed(4)));
   }
   if (currentGeometry) {
-    updateStats();
+    updateBasicStats();
+    renderMetricValues();
+    updateBrushSizeHint();
   } else {
     updateMeasureHint();
   }
   if (cropMode) updateCropPlane();
+  requestRender();
 });
 
 for (const [axis, id] of [
@@ -3611,40 +3671,22 @@ $('materialSelect').addEventListener('change', (e) => {
   const value = parseFloat(e.target.value);
   if (Number.isFinite(value) && value > 0) $('materialDensity').value = value.toFixed(2);
   renderMetricValues();
-  queueSessionSave();
+  queueSessionSave(600, { force: true });
 });
 $('materialDensity').addEventListener('input', () => {
   renderMetricValues();
-  queueSessionSave();
+  queueSessionSave(900, { force: true });
 });
 $('materialDensity').addEventListener('change', () => {
   $('materialDensity').value = String(getDensity());
   renderMetricValues();
-  queueSessionSave();
+  queueSessionSave(600, { force: true });
 });
 
 $('batchAllBtn').addEventListener('click', () => processBatch({ exportAfter: true }));
 $('batchProcessBtn').addEventListener('click', () => processBatch({ exportAfter: false }));
 $('batchExportBtn').addEventListener('click', exportBatch);
 $('batchClearBtn').addEventListener('click', () => clearBatch());
-
-$('themeToggle').addEventListener('click', () => {
-  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-  document.documentElement.dataset.theme = next;
-  try {
-    localStorage.setItem(THEME_KEY, next);
-  } catch {
-    // localStorage может быть недоступен
-  }
-  applySceneTheme(next);
-});
-
-window.addEventListener('storage', (e) => {
-  if (e.key !== THEME_KEY) return;
-  const next = e.newValue === 'light' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = next;
-  applySceneTheme(next);
-});
 
 $('centerBtn').addEventListener('click', centerModel);
 $('floorBtn').addEventListener('click', floorModel);
@@ -3702,6 +3744,7 @@ window.addEventListener('keydown', (e) => {
     const toggle = $('wireframeToggle');
     toggle.checked = !toggle.checked;
     material.wireframe = toggle.checked;
+    requestRender();
   }
 });
 
@@ -3729,18 +3772,19 @@ $('simplifyPct').addEventListener('input', (e) => {
 $('cleanBtn').addEventListener('click', async () => {
   if (!currentGeometry) return;
   const pct = Math.min(50, Math.max(0.01, parseFloat($('cleanThreshold').value) || 1));
-  await withBusy('Удаление шума…', async () => {
+  await withBusy('Удаление шума…', async ({ signal }) => {
     const res = await runGeometryOp('clean', currentGeometry, { thresholdPct: pct }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Шум: ${label.toLowerCase()}` : undefined),
+      signal,
     });
     if (res.removedTriangles === 0) {
       res.geometry.dispose();
       toast('Мелких несвязанных фрагментов не найдено');
       return;
     }
-    applyEdit(res.geometry);
+    applyEdit(res.geometry, res.analysis);
     toast(`Удалено треугольников: ${res.removedTriangles.toLocaleString('ru-RU')}`);
-  });
+  }, { cancelable: true });
 });
 
 $('fillBtn').addEventListener('click', async () => {
@@ -3748,9 +3792,10 @@ $('fillBtn').addEventListener('click', async () => {
   let maxEdges = parseInt($('fillMaxEdges').value, 10);
   if (!Number.isFinite(maxEdges) || maxEdges < 3) maxEdges = 3;
   const smoothPatch = $('fillSmoothToggle').checked;
-  await withBusy('Закрытие отверстий…', async () => {
+  await withBusy('Закрытие отверстий…', async ({ signal }) => {
     const res = await runGeometryOp('fillHoles', currentGeometry, { maxEdges, smoothPatch }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Отверстия: ${label.toLowerCase()}` : undefined),
+      signal,
     });
     if (res.holesFilled === 0) {
       res.geometry.dispose();
@@ -3761,26 +3806,27 @@ $('fillBtn').addEventListener('click', async () => {
       }
       return;
     }
-    applyEdit(res.geometry);
+    applyEdit(res.geometry, res.analysis);
     let msg = `Закрыто дырок: ${res.holesFilled}, добавлено треугольников: ${res.trianglesAdded.toLocaleString('ru-RU')}`;
     if (res.smoothed) msg += ', заплаты сглажены';
     if (res.holesSkipped > 0) msg += `; пропущено крупных: ${res.holesSkipped}`;
     toast(msg);
-  });
+  }, { cancelable: true });
 });
 
 $('smoothBtn').addEventListener('click', async () => {
   if (!currentGeometry) return;
   const iterations = parseInt($('smoothIter').value, 10);
   const strength = parseFloat($('smoothStrength').value);
-  await withBusy('Сглаживание…', async () => {
+  await withBusy('Сглаживание…', async ({ signal }) => {
     setBusyProgress(0.08, 'Сглаживание…');
     const res = await runGeometryOp('smooth', currentGeometry, { iterations, strength }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Сглаживание: ${label.toLowerCase()}` : undefined),
+      signal,
     });
-    applyEdit(res.geometry);
+    applyEdit(res.geometry, res.analysis);
     toast(`Сглаживание: ${iterations} итер., сила ${strength}`);
-  });
+  }, { cancelable: true });
 });
 
 $('simplifyBtn').addEventListener('click', async () => {
@@ -3791,15 +3837,16 @@ $('simplifyBtn').addEventListener('click', async () => {
     toast('Модель уже слишком простая для упрощения', true);
     return;
   }
-  await withBusy('Упрощение модели…', async () => {
+  await withBusy('Упрощение модели…', async ({ signal }) => {
     setBusyProgress(0.08, 'Упрощение модели…');
     const res = await runGeometryOp('simplify', currentGeometry, { keepFraction: pct / 100 }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Упрощение: ${label.toLowerCase()}` : undefined),
+      signal,
     });
     const geo = res.geometry;
-    applyEdit(geo);
+    applyEdit(geo, res.analysis);
     toast(`Треугольников: ${before.toLocaleString('ru-RU')} → ${countTriangles(geo).toLocaleString('ru-RU')}`);
-  });
+  }, { cancelable: true });
 });
 
 for (const btn of document.querySelectorAll('[data-export]')) {
@@ -3851,12 +3898,18 @@ function resize() {
   if (!w || !h) return;
   renderer.setSize(w, h, false);
   setCameraAspect(w / h);
+  requestRender();
 }
 new ResizeObserver(resize).observe(viewport);
 resize();
 
 function animate() {
-  requestAnimationFrame(animate);
+  // Кадр рисуется только при изменениях (камера, анимация, кисть,
+  // геометрия, тема) — в покое GPU и батарея не расходуются.
+  frameHandle = 0;
+  frameActive = true;
+  needsRender = false;
+  let active = false;
   if (cameraTween) {
     const t = Math.min(1, (performance.now() - cameraTween.start) / cameraTween.duration);
     const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -3868,14 +3921,21 @@ function animate() {
       camera.updateProjectionMatrix();
       cameraTween = null;
     }
+    active = true;
   }
-  controls.update();
+  if (controls.update()) active = true;
   if (brushMode && pointerDirty) {
     pointerDirty = false;
     processBrushFrame();
+    active = true;
   }
   updateLabels();
   renderer.render(scene, camera);
+  frameActive = false;
+  if (needsRender || active || cameraTween) {
+    needsRender = false;
+    if (!frameHandle) frameHandle = requestAnimationFrame(animate);
+  }
 }
 
 $('displayUnit').value = displayUnit;
@@ -3884,6 +3944,6 @@ updateMeasureHint();
 updateSnapshotBgUi();
 syncProjectionUi();
 updateUiState();
-applySceneTheme(currentTheme);
-animate();
+initTheme({ onChange: applySceneTheme });
+requestRender();
 restoreSession();

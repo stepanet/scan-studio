@@ -6,23 +6,7 @@
     <title>Scan Studio — помощь и возможности</title>
     <meta name="description" content="Scan Studio — простой способ обрабатывать 3D-сканы прямо в браузере: просмотр, чистка, закрытие отверстий, измерения и экспорт." />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>" />
-    <script>
-      (function () {
-        var theme = 'light';
-        try {
-          var saved = localStorage.getItem('scan-studio-theme');
-          if (saved === 'light' || saved === 'dark') {
-            theme = saved;
-          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            theme = 'dark';
-          }
-        } catch (e) {
-          // localStorage can be unavailable
-        }
-        document.documentElement.dataset.theme = theme;
-        document.documentElement.classList.add('js');
-      })();
-    </script>
+    <script src="./theme-init.js"></script>
   </head>
   <body>
     <nav class="global-nav" aria-label="Главная навигация">

@@ -75,32 +75,70 @@ function readColors(geometry) {
 export function weldGeometry(geometry, tolerance) {
   const posAttr = geometry.getAttribute('position');
   const colorsIn = readColors(geometry);
-  const tol = tolerance || boundingDiagonal(geometry) * 1e-6;
-  const inv = 1 / tol;
+  const diag = boundingDiagonal(geometry);
+  const tol = tolerance || diag * 1e-6;
+  const inv = tol > 1e-12 ? 1 / tol : 1;
 
   const index = geometry.getIndex();
   const sourceIndex = index ? index.array : null;
   const vertexCount = posAttr.count;
+  if (!vertexCount) {
+    const empty = new THREE.BufferGeometry();
+    empty.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+    empty.setIndex([]);
+    empty.computeBoundingBox();
+    empty.computeBoundingSphere();
+    return empty;
+  }
 
-  const map = new Map();
+  // Открытая адресация вместо Map со строковыми ключами: для STL на 1,5 млн
+  // вершин это в разы быстрее и не создаёт миллионы временных строк.
+  let tableSize = 16;
+  while (tableSize < vertexCount * 2) tableSize <<= 1;
+  const mask = tableSize - 1;
+  const table = new Uint32Array(tableSize); // 0 — пусто, иначе индекс + 1
+  const qxArr = new Int32Array(vertexCount);
+  const qyArr = new Int32Array(vertexCount);
+  const qzArr = new Int32Array(vertexCount);
+  const positions = new Float32Array(vertexCount * 3);
+  const colors = colorsIn ? new Float32Array(vertexCount * 3) : null;
+  const weights = colorsIn ? new Float32Array(vertexCount) : null;
   const oldToNew = new Int32Array(vertexCount);
-  const positions = [];
-  const colors = [];
-  const weights = [];
 
+  let newVertexCount = 0;
   for (let i = 0; i < vertexCount; i++) {
     const x = posAttr.getX(i);
     const y = posAttr.getY(i);
     const z = posAttr.getZ(i);
-    const key = `${Math.round(x * inv)},${Math.round(y * inv)},${Math.round(z * inv)}`;
-    let nv = map.get(key);
-    if (nv === undefined) {
-      nv = positions.length / 3;
-      map.set(key, nv);
-      positions.push(x, y, z);
+    const qx = Math.round(x * inv);
+    const qy = Math.round(y * inv);
+    const qz = Math.round(z * inv);
+    let slot = (Math.imul(qx, 73856093) ^ Math.imul(qy, 19349663) ^ Math.imul(qz, 83492791)) & mask;
+    let nv = -1;
+    for (;;) {
+      const entry = table[slot];
+      if (entry === 0) break;
+      const cand = entry - 1;
+      if (qxArr[cand] === qx && qyArr[cand] === qy && qzArr[cand] === qz) {
+        nv = cand;
+        break;
+      }
+      slot = (slot + 1) & mask;
+    }
+    if (nv === -1) {
+      nv = newVertexCount++;
+      table[slot] = nv + 1;
+      qxArr[nv] = qx;
+      qyArr[nv] = qy;
+      qzArr[nv] = qz;
+      positions[nv * 3] = x;
+      positions[nv * 3 + 1] = y;
+      positions[nv * 3 + 2] = z;
       if (colorsIn) {
-        colors.push(colorsIn[i * 3], colorsIn[i * 3 + 1], colorsIn[i * 3 + 2]);
-        weights.push(1);
+        colors[nv * 3] = colorsIn[i * 3];
+        colors[nv * 3 + 1] = colorsIn[i * 3 + 1];
+        colors[nv * 3 + 2] = colorsIn[i * 3 + 2];
+        weights[nv] = 1;
       }
     } else if (colorsIn) {
       colors[nv * 3] += colorsIn[i * 3];
@@ -111,19 +149,21 @@ export function weldGeometry(geometry, tolerance) {
     oldToNew[i] = nv;
   }
 
-  const newVertexCount = positions.length / 3;
-  const newIndices = [];
   const triCount = Math.floor((sourceIndex ? sourceIndex.length : vertexCount) / 3);
+  const indices = new Uint32Array(triCount * 3);
+  let kept = 0;
   for (let t = 0; t < triCount; t++) {
     const a = oldToNew[sourceIndex ? sourceIndex[t * 3] : t * 3];
     const b = oldToNew[sourceIndex ? sourceIndex[t * 3 + 1] : t * 3 + 1];
     const c = oldToNew[sourceIndex ? sourceIndex[t * 3 + 2] : t * 3 + 2];
     if (a === b || b === c || a === c) continue; // вырожденный треугольник
-    newIndices.push(a, b, c);
+    indices[kept++] = a;
+    indices[kept++] = b;
+    indices[kept++] = c;
   }
 
   const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  out.setAttribute('position', new THREE.Float32BufferAttribute(positions.slice(0, newVertexCount * 3), 3));
   if (colorsIn) {
     const finalColors = new Float32Array(newVertexCount * 3);
     for (let i = 0; i < newVertexCount; i++) {
@@ -134,7 +174,7 @@ export function weldGeometry(geometry, tolerance) {
     }
     out.setAttribute('color', new THREE.Float32BufferAttribute(finalColors, 3));
   }
-  out.setIndex(newIndices);
+  out.setIndex(new THREE.BufferAttribute(indices.slice(0, kept), 1));
   out.computeVertexNormals();
   out.computeBoundingBox();
   out.computeBoundingSphere();
@@ -532,14 +572,14 @@ function findBoundaryLoops(geometry) {
  * без повторения первой точки в конце), normals — усреднённая внешняя нормаль
  * контура (нужна для дешёвой проверки, видна ли дырка со стороны камеры).
  */
-export function getHoleHighlight(geometry) {
+export function getHoleHighlight(geometry, boundaryData = null) {
   const result = { loops: [], normals: [], holes: 0 };
   if (!geometry) return result;
   const pos = geometry.getAttribute('position');
   const index = geometry.getIndex();
   if (!pos || !index) return result;
 
-  const { loops } = findBoundaryLoops(geometry);
+  const { loops } = boundaryData || findBoundaryLoops(geometry);
   if (!loops.length) return result;
 
   const normalAttr = geometry.getAttribute('normal');
@@ -932,10 +972,10 @@ function fillLoopsWithPatches(geometry, loops, smoothPatch) {
     const patch = buildHolePatch(geometry, loop, baseVertex + addedVertices, smoothPatch);
     if (!patch.triangles.length) continue;
     patches++;
-    allPositions.push(...patch.positions);
-    if (patch.colors.length) allColors.push(...patch.colors);
-    if (patch.uvs.length) allUvs.push(...patch.uvs);
-    allTriangles.push(...patch.triangles);
+    for (let i = 0; i < patch.positions.length; i++) allPositions.push(patch.positions[i]);
+    for (let i = 0; i < patch.colors.length; i++) allColors.push(patch.colors[i]);
+    for (let i = 0; i < patch.uvs.length; i++) allUvs.push(patch.uvs[i]);
+    for (let i = 0; i < patch.triangles.length; i++) allTriangles.push(patch.triangles[i]);
     addedVertices += patch.addedVertices;
     if (patch.smoothed) smoothed = true;
   }
@@ -1129,7 +1169,7 @@ export function removeTriangles(geometry, trianglesToRemove) {
  * Проверка качества сетки: связные части, отверстия (граничные контуры),
  * открытые и неманифолдные рёбра, герметичность.
  */
-export function analyzeMesh(geometry) {
+export function analyzeMesh(geometry, boundaryData = null) {
   const pos = geometry.getAttribute('position');
   const index = geometry.getIndex();
   const triCount = index ? Math.floor(index.count / 3) : 0;
@@ -1144,7 +1184,7 @@ export function analyzeMesh(geometry) {
   };
   if (!index || !pos) return empty;
 
-  const { loops, boundaryEdges, nonManifoldEdges } = findBoundaryLoops(geometry);
+  const { loops, boundaryEdges, nonManifoldEdges } = boundaryData || findBoundaryLoops(geometry);
 
   const n = pos.count;
   const parent = new Int32Array(n);
@@ -1182,6 +1222,28 @@ export function analyzeMesh(geometry) {
     boundaryEdges,
     nonManifoldEdges,
     watertight: triCount > 0 && boundaryEdges === 0 && nonManifoldEdges === 0,
+  };
+}
+
+/**
+ * Полный анализ геометрии за один проход по граничным рёбрам:
+ * здоровье сетки, площадь/объём и данные для подсветки отверстий.
+ * Возвращает данные, пригодные для передачи из Web Worker.
+ */
+export function analyzeGeometry(geometry) {
+  if (!geometry) return null;
+  const boundary = findBoundaryLoops(geometry);
+  const info = analyzeMesh(geometry, boundary);
+  const metrics = computeMetrics(geometry);
+  const highlight = getHoleHighlight(geometry, boundary);
+  return {
+    info,
+    metrics,
+    highlight: {
+      holes: highlight.holes,
+      loops: highlight.loops,
+      normals: highlight.normals.map((n) => [n.x, n.y, n.z]),
+    },
   };
 }
 
@@ -1817,37 +1879,54 @@ export function cropByPlane(geometry, axis, value, keepPositive = true) {
 
   let removedTriangles = 0;
   const sgn = keepPositive ? 1 : -1;
+  // Переиспользуемые буферы: никаких массивов на каждый треугольник.
+  const tri = new Int32Array(3);
+  const d = new Float64Array(3);
+  const inside = new Uint8Array(3);
+  const poly = [null, null, null, null];
+  const idxAttr = index || null;
   for (let t = 0; t < triCount; t++) {
-    const tri = index
-      ? [index.getX(t * 3), index.getX(t * 3 + 1), index.getX(t * 3 + 2)]
-      : [t * 3, t * 3 + 1, t * 3 + 2];
-    const d = [coord(tri[0]) - value, coord(tri[1]) - value, coord(tri[2]) - value];
+    if (idxAttr) {
+      tri[0] = idxAttr.getX(t * 3);
+      tri[1] = idxAttr.getX(t * 3 + 1);
+      tri[2] = idxAttr.getX(t * 3 + 2);
+    } else {
+      tri[0] = t * 3;
+      tri[1] = t * 3 + 1;
+      tri[2] = t * 3 + 2;
+    }
+    d[0] = coord(tri[0]) - value;
+    d[1] = coord(tri[1]) - value;
+    d[2] = coord(tri[2]) - value;
     // inside с допуском: точки на плоскости считаем внутри.
-    const inside = [d[0] * sgn >= -eps, d[1] * sgn >= -eps, d[2] * sgn >= -eps];
-    const poly = [];
+    inside[0] = d[0] * sgn >= -eps ? 1 : 0;
+    inside[1] = d[1] * sgn >= -eps ? 1 : 0;
+    inside[2] = d[2] * sgn >= -eps ? 1 : 0;
+    let polyLen = 0;
     for (let k = 0; k < 3; k++) {
+      const kn = k === 2 ? 0 : k + 1;
       const ia = tri[k];
-      const ib = tri[(k + 1) % 3];
+      const ib = tri[kn];
       const da = d[k];
-      const db = d[(k + 1) % 3];
+      const db = d[kn];
       const ina = inside[k];
-      const inb = inside[(k + 1) % 3];
-      if (ina) poly.push(sourceRecord(ia));
+      const inb = inside[kn];
+      if (ina) poly[polyLen++] = sourceRecord(ia);
       if (ina !== inb) {
         if (Math.abs(da) <= eps || Math.abs(db) <= eps) {
           // Пересечение приходится на существующую вершину — она уже
           // добавлена (или будет добавлена) как sourceRecord.
           continue;
         }
-        poly.push(edgeRecord(ia, ib, da, db));
+        poly[polyLen++] = edgeRecord(ia, ib, da, db);
       }
     }
-    if (poly.length < 3) {
+    if (polyLen < 3) {
       removedTriangles++;
       continue;
     }
     const i0 = emitRecord(poly[0]);
-    for (let k = 1; k < poly.length - 1; k++) {
+    for (let k = 1; k < polyLen - 1; k++) {
       const i1 = emitRecord(poly[k]);
       const i2 = emitRecord(poly[k + 1]);
       if (i0 !== i1 && i1 !== i2 && i0 !== i2) outIndex.push(i0, i1, i2);

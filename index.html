@@ -8,22 +8,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icons/icon-192.png" />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧊</text></svg>" />
-    <script>
-      (function () {
-        var theme = 'light';
-        try {
-          var saved = localStorage.getItem('scan-studio-theme');
-          if (saved === 'light' || saved === 'dark') {
-            theme = saved;
-          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            theme = 'dark';
-          }
-        } catch (e) {
-          // localStorage can be unavailable
-        }
-        document.documentElement.dataset.theme = theme;
-      })();
-    </script>
+    <script src="./theme-init.js"></script>
   </head>
   <body>
     <div id="app">
@@ -85,7 +70,7 @@
           <p class="hint">Одна кнопка запускает для каждого файла «Исправить скан», «Облегчить для веба» (~100 тыс. тр.) и экспорт. Все файлы и отчёт <code>report.csv</code> (треугольники, отверстия, площадь, объём, масса) сохраняются одним ZIP. Кодировка STL берётся из панели «Экспорт». Обработка идёт в фоновом Web Worker — интерфейс не подвисает, прогресс виден ниже, а кнопка «Отмена» останавливает пакет.</p>
         </section>
 
-        <section class="panel">
+        <section class="panel model-panel">
           <h2>Модель</h2>
           <dl class="stats" id="stats">
             <div><dt>Треугольников</dt><dd id="statTriangles">—</dd></div>

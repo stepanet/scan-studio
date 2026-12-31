@@ -4,9 +4,8 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import demoUrl from '../samples/demo.stl?url';
+import { initTheme } from './theme.js';
 
-const THEME_KEY = 'scan-studio-theme';
-const root = document.documentElement;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /* ==========================================================================
@@ -14,52 +13,7 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
    ========================================================================== */
 
 const hero = initHero();
-
-function getTheme() {
-  return root.dataset.theme === 'dark' ? 'dark' : 'light';
-}
-
-function syncThemeMeta(theme) {
-  let meta = document.querySelector('meta[name="theme-color"]');
-  if (!meta) {
-    meta = document.createElement('meta');
-    meta.name = 'theme-color';
-    document.head.appendChild(meta);
-  }
-  meta.content = theme === 'dark' ? '#000000' : '#fbfbfd';
-}
-
-function setTheme(theme, persist = false) {
-  const next = theme === 'dark' ? 'dark' : 'light';
-  root.dataset.theme = next;
-  if (persist) {
-    try {
-      localStorage.setItem(THEME_KEY, next);
-    } catch {
-      // localStorage may be unavailable (private mode, file://)
-    }
-  }
-  syncThemeMeta(next);
-  hero?.applyTheme(next);
-
-  const toggle = document.getElementById('themeToggle');
-  if (toggle) {
-    const isDark = next === 'dark';
-    toggle.setAttribute('aria-label', isDark ? 'Включить светлую тему' : 'Включить тёмную тему');
-    toggle.title = isDark ? 'Включить светлую тему' : 'Включить тёмную тему';
-  }
-}
-
-setTheme(getTheme());
-
-document.getElementById('themeToggle')?.addEventListener('click', () => {
-  setTheme(getTheme() === 'dark' ? 'light' : 'dark', true);
-});
-
-window.addEventListener('storage', (event) => {
-  if (event.key !== THEME_KEY) return;
-  setTheme(event.newValue === 'dark' ? 'dark' : 'light');
-});
+initTheme({ onChange: (theme) => hero?.applyTheme(theme) });
 
 /* ==========================================================================
    Nav state

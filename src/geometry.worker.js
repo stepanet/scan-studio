@@ -2,11 +2,23 @@ import * as THREE from 'three';
 import * as G from './geometry.js';
 import { analyzePrint } from './print-check.js';
 import { serializeGeometry, deserializeGeometry, collectTransferables } from './mesh-transfer.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { OBJExporter } from 'three/addons/exporters/OBJExporter.js';
+import { PLYExporter } from 'three/addons/exporters/PLYExporter.js';
+import { build3MF } from './exporters.js';
 
-const geometryResult = (res) => {
-  if (res && res.geometry) res.geometry = serializeGeometry(res.geometry);
+/**
+ * Сериализует геометрию и прикладывает к результату полный анализ
+ * (здоровье сетки, метрики, контуры отверстий), чтобы главный поток
+ * не делал повторные обходы всех треугольников.
+ */
+function geometryResult(res) {
+  if (res && res.geometry) {
+    res.analysis = G.analyzeGeometry(res.geometry);
+    res.geometry = serializeGeometry(res.geometry);
+  }
   return res;
-};
+}
 
 function autoFixGeometry(geometry, report) {
   const temps = [];
@@ -49,11 +61,35 @@ function autoFixGeometry(geometry, report) {
   report(1, 'Готово');
   return {
     changed: true,
-    geometry: serializeGeometry(smoothed),
+    geometry: smoothed,
     removedTris,
     holesFilled,
     holesSkipped,
   };
+}
+
+async function runExport(geometry, opts) {
+  const format = opts.format;
+  if (format === '3mf') {
+    const data = build3MF(geometry, opts.title || 'Scan Studio model');
+    return { data, ext: '3mf', mime: 'model/3mf' };
+  }
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+  if (format === 'stl') {
+    const ascii = !!opts.ascii;
+    const data = new STLExporter().parse(mesh, { binary: !ascii });
+    return { data, ext: 'stl', mime: ascii ? 'text/plain' : 'model/stl' };
+  }
+  if (format === 'obj') {
+    return { data: new OBJExporter().parse(mesh), ext: 'obj', mime: 'text/plain' };
+  }
+  if (format === 'ply') {
+    const data = await new Promise((resolve) => {
+      new PLYExporter().parse(mesh, resolve, { binary: true });
+    });
+    return { data, ext: 'ply', mime: 'application/octet-stream' };
+  }
+  throw new Error(`Неизвестный формат экспорта: ${format}`);
 }
 
 async function runOp(op, payload, report) {
@@ -66,7 +102,24 @@ async function runOp(op, payload, report) {
       report(0.1, 'Склейка вершин…');
       const welded = G.weldGeometry(raw, diag * 1e-6);
       report(1, 'Готово');
-      return { geometry: serializeGeometry(welded) };
+      return geometryResult({ geometry: welded });
+    }
+    case 'analyze': {
+      report(0.1, 'Анализ модели…');
+      const analysis = G.analyzeGeometry(geo());
+      report(1, 'Готово');
+      return { analysis };
+    }
+    case 'transform': {
+      report(0.05, 'Трансформация…');
+      const matrix = new THREE.Matrix4().fromArray(payload.options?.matrix || []);
+      return geometryResult({ geometry: G.transformGeometry(geo(), matrix) });
+    }
+    case 'export': {
+      report(0.05, 'Подготовка экспорта…');
+      const res = await runExport(geo(), payload.options || {});
+      report(1, 'Готово');
+      return res;
     }
     case 'clean': {
       report(0.05, 'Поиск мелких фрагментов…');
@@ -93,14 +146,14 @@ async function runOp(op, payload, report) {
       report(0.05, 'Сглаживание…');
       const out = G.laplacianSmooth(geo(), iterations, opts.strength ?? 0.5);
       report(1, 'Готово');
-      return { geometry: serializeGeometry(out) };
+      return geometryResult({ geometry: out });
     }
     case 'simplify': {
       const keepFraction = payload.options?.keepFraction ?? 0.5;
       report(0.08, 'Упрощение…');
       const out = await G.simplifyGeometry(geo(), keepFraction);
       report(1, 'Готово');
-      return { geometry: serializeGeometry(out) };
+      return geometryResult({ geometry: out });
     }
     case 'repair': {
       const options = { ...(payload.options || {}) };
@@ -109,7 +162,7 @@ async function runOp(op, payload, report) {
     }
     case 'autoFix': {
       const res = autoFixGeometry(geo(), report);
-      return res;
+      return res.changed ? geometryResult(res) : res;
     }
     case 'crop': {
       const opts = payload.options || {};
@@ -135,7 +188,8 @@ async function runOp(op, payload, report) {
             cap.geometry.dispose();
           }
         }
-        out.geometry = serializeGeometry(finalGeo);
+        out.geometry = finalGeo;
+        geometryResult(out);
       }
       report(1, 'Готово');
       return out;
