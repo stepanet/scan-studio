@@ -6,6 +6,7 @@ import {
   analyzeMesh,
   boundingSize,
   computeMetrics,
+  computeSmartOrientation,
   countTriangles,
   cropByPlane,
   fillHoles,
@@ -102,4 +103,34 @@ test('transformGeometry масштабирует и переносит геом�
   assert.ok(Math.abs(out.boundingBox.min.x - 3) < 1e-4);
   const metrics = computeMetrics(out);
   assert.ok(metrics.volume > 0);
+});
+
+test('computeSmartOrientation ставит модель на самую крупную плоскую грань', () => {
+  // Брус 20×4×4 поставить вертикально (длинная ось — вверх): самая большая
+  // грань 20×4 должна лечь на пол, то есть высота станет 4, а не 20.
+  const box = weldGeometry(new THREE.BoxGeometry(20, 4, 4).toNonIndexed(), 1e-4);
+  const standing = transformGeometry(box, new THREE.Matrix4().makeRotationZ(Math.PI / 2));
+  assert.ok(Math.abs(boundingSize(standing).y - 20) < 1e-4);
+
+  const res = computeSmartOrientation(standing);
+  const aligned = transformGeometry(standing, res.matrix);
+  const size = boundingSize(aligned);
+  const footprint = [size.x, size.z].map((v) => +v.toFixed(3)).sort((a, b) => a - b);
+  assert.ok(Math.abs(size.y - 4) < 1e-3, `высота после установки: ${size.y}`);
+  assert.ok(Math.abs(footprint[0] - 4) < 1e-3 && Math.abs(footprint[1] - 20) < 1e-3, `подошва: ${footprint}`);
+  aligned.computeBoundingBox();
+  assert.ok(Math.abs(aligned.boundingBox.min.y) < 1e-3, 'модель стоит на полу');
+  assert.ok(Math.abs((aligned.boundingBox.min.x + aligned.boundingBox.max.x) / 2) < 1e-3, 'центр по X');
+  assert.ok(Math.abs((aligned.boundingBox.min.z + aligned.boundingBox.max.z) / 2) < 1e-3, 'центр по Z');
+});
+
+test('computeSmartOrientation не ломается на гладкой модели без плоскости', () => {
+  const sphere = weldGeometry(new THREE.SphereGeometry(5, 24, 16).toNonIndexed(), 1e-4);
+  const res = computeSmartOrientation(sphere);
+  const aligned = transformGeometry(sphere, res.matrix);
+  aligned.computeBoundingBox();
+  assert.ok(Number.isFinite(res.matrix.determinant()) && res.matrix.determinant() > 0);
+  assert.ok(Math.abs(aligned.boundingBox.min.y) < 1e-2);
+  const s = boundingSize(aligned);
+  assert.ok(s.x > 9 && s.x < 10.5 && Math.abs(s.x - s.y) < 0.5, `габариты сферы: ${s.toArray()}`);
 });

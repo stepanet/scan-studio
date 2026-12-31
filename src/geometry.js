@@ -2042,8 +2042,9 @@ function orthonormalFrame(a, b, c) {
  * оси PCA, нормали крупных плоских граней и направления их рёбер, затем
  * локальное уточнение) и возвращает матрицу, которая выравнивает модель по
  * осям и ставит её на пол (min Y = 0, центр по X/Z в нуле).
+ * Используется как запасной вариант, если у модели нет выраженной плоской опоры.
  */
-export function computeSmartOrientation(geometry) {
+function computeMinimalBoxOrientation(geometry) {
   const pos = geometry.getAttribute('position');
   const index = geometry.getIndex();
   if (!pos || !pos.count) {
@@ -2260,6 +2261,312 @@ export function computeSmartOrientation(geometry) {
     volumeBefore,
     volumeAfter: size.x * size.y * size.z,
   };
+}
+
+/**
+ * Ищет самую крупную плоскую опору модели: связную копланарную область
+ * треугольников максимальной площади и ставит модель на неё (нормаль опоры
+ * смотрит вниз, длинная сторона — вдоль X). Возвращает null, если выраженной
+ * плоской грани нет — тогда вызывающий код использует минимальный бокс.
+ */
+function computePlanarSupportOrientation(geometry) {
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !pos.count || !index) return null;
+  const triCount = Math.floor(index.count / 3);
+  const vertexCount = pos.count;
+  if (triCount < 1 || vertexCount < 3) return null;
+
+  geometry.computeBoundingBox();
+  const beforeSize = new THREE.Vector3().subVectors(geometry.boundingBox.max, geometry.boundingBox.min);
+  const volumeBefore = beforeSize.x * beforeSize.y * beforeSize.z;
+  const diag = beforeSize.length();
+  if (!(diag > 0)) return null;
+
+  const idx = index.array;
+  const planeTol = diag * 0.0015;
+  const supportTol = diag * 0.01;
+  const cosTol = Math.cos(THREE.MathUtils.degToRad(7));
+
+  const triN = new Float64Array(triCount * 3);
+  const triArea = new Float64Array(triCount);
+  const triCx = new Float64Array(triCount);
+  const triCy = new Float64Array(triCount);
+  const triCz = new Float64Array(triCount);
+  const edgeMap = new Map();
+  const edgeKey = (a, b) => (a < b ? a * vertexCount + b : b * vertexCount + a);
+  const addEdge = (a, b, t) => {
+    const key = edgeKey(a, b);
+    const cur = edgeMap.get(key);
+    if (cur === undefined) edgeMap.set(key, t);
+    else if (typeof cur === 'number') edgeMap.set(key, [cur, t]);
+    else cur.push(t);
+  };
+
+  let totalArea = 0;
+  for (let t = 0; t < triCount; t++) {
+    const ia = idx[t * 3];
+    const ib = idx[t * 3 + 1];
+    const ic = idx[t * 3 + 2];
+    const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+    const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+    const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-16) continue;
+    const area = len * 0.5;
+    triArea[t] = area;
+    totalArea += area;
+    const inv = 1 / len;
+    triN[t * 3] = nx * inv;
+    triN[t * 3 + 1] = ny * inv;
+    triN[t * 3 + 2] = nz * inv;
+    triCx[t] = (ax + bx + cx) / 3;
+    triCy[t] = (ay + by + cy) / 3;
+    triCz[t] = (az + bz + cz) / 3;
+    addEdge(ia, ib, t);
+    addEdge(ib, ic, t);
+    addEdge(ic, ia, t);
+  }
+  if (!(totalArea > 0)) return null;
+
+  const minClusterArea = totalArea * 0.005;
+  const visited = new Uint8Array(triCount);
+  const clusters = [];
+  const stack = [];
+
+  const pushEdgeDir = (list, x, y, z, len) => {
+    if (len < 1e-12) return;
+    const ix = x / len, iy = y / len, iz = z / len;
+    let shortest = -1;
+    let shortestLen = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      if (Math.abs(d.x * ix + d.y * iy + d.z * iz) > 0.9998) return;
+      if (d.len < shortestLen) { shortestLen = d.len; shortest = i; }
+    }
+    const item = { x: ix, y: iy, z: iz, len };
+    if (list.length < 12) list.push(item);
+    else if (shortest >= 0 && len > shortestLen) list[shortest] = item;
+  };
+
+  for (let seed = 0; seed < triCount; seed++) {
+    if (visited[seed] || triArea[seed] <= 0) continue;
+    const snx = triN[seed * 3], sny = triN[seed * 3 + 1], snz = triN[seed * 3 + 2];
+    const sdx = snx * triCx[seed] + sny * triCy[seed] + snz * triCz[seed];
+    visited[seed] = 1;
+    stack.length = 0;
+    stack.push(seed);
+    let area = 0;
+    let nx = 0, ny = 0, nz = 0;
+    let ccx = 0, ccy = 0, ccz = 0;
+    let wsum = 0, mx = 0, my = 0, mz = 0;
+    let mxx = 0, myy = 0, mzz = 0, mxy = 0, mxz = 0, myz = 0;
+    const edgeDirs = [];
+
+    const tryAdd = (nb) => {
+      if (visited[nb] || triArea[nb] <= 0) return;
+      const dn = triN[nb * 3] * snx + triN[nb * 3 + 1] * sny + triN[nb * 3 + 2] * snz;
+      if (Math.abs(dn) < cosTol) return;
+      const a0 = idx[nb * 3], a1 = idx[nb * 3 + 1], a2 = idx[nb * 3 + 2];
+      const d0 = snx * pos.getX(a0) + sny * pos.getY(a0) + snz * pos.getZ(a0) - sdx;
+      if (Math.abs(d0) > planeTol) return;
+      const d1 = snx * pos.getX(a1) + sny * pos.getY(a1) + snz * pos.getZ(a1) - sdx;
+      if (Math.abs(d1) > planeTol) return;
+      const d2 = snx * pos.getX(a2) + sny * pos.getY(a2) + snz * pos.getZ(a2) - sdx;
+      if (Math.abs(d2) > planeTol) return;
+      visited[nb] = 1;
+      stack.push(nb);
+    };
+
+    while (stack.length) {
+      const t = stack.pop();
+      const a = triArea[t];
+      area += a;
+      const tnx = triN[t * 3], tny = triN[t * 3 + 1], tnz = triN[t * 3 + 2];
+      const sgn = tnx * snx + tny * sny + tnz * snz >= 0 ? 1 : -1;
+      nx += tnx * a * sgn; ny += tny * a * sgn; nz += tnz * a * sgn;
+      ccx += triCx[t] * a; ccy += triCy[t] * a; ccz += triCz[t] * a;
+
+      const ia = idx[t * 3], ib = idx[t * 3 + 1], ic = idx[t * 3 + 2];
+      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+      const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+
+      const w = a / 3;
+      wsum += a;
+      mx += (ax + bx + cx) * w; my += (ay + by + cy) * w; mz += (az + bz + cz) * w;
+      mxx += (ax * ax + bx * bx + cx * cx) * w;
+      myy += (ay * ay + by * by + cy * cy) * w;
+      mzz += (az * az + bz * bz + cz * cz) * w;
+      mxy += (ax * ay + bx * by + cx * cy) * w;
+      mxz += (ax * az + bx * bz + cx * cz) * w;
+      myz += (ay * az + by * bz + cy * cz) * w;
+
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      pushEdgeDir(edgeDirs, e1x, e1y, e1z, Math.hypot(e1x, e1y, e1z));
+      const e2x = cx - bx, e2y = cy - by, e2z = cz - bz;
+      pushEdgeDir(edgeDirs, e2x, e2y, e2z, Math.hypot(e2x, e2y, e2z));
+      const e3x = ax - cx, e3y = ay - cy, e3z = az - cz;
+      pushEdgeDir(edgeDirs, e3x, e3y, e3z, Math.hypot(e3x, e3y, e3z));
+
+      const entries = [edgeMap.get(edgeKey(ia, ib)), edgeMap.get(edgeKey(ib, ic)), edgeMap.get(edgeKey(ic, ia))];
+      for (const entry of entries) {
+        if (entry === undefined) continue;
+        if (typeof entry === 'number') tryAdd(entry);
+        else for (let k = 0; k < entry.length; k++) tryAdd(entry[k]);
+      }
+    }
+
+    if (area < minClusterArea) continue;
+    const nlen = Math.hypot(nx, ny, nz);
+    if (nlen < 1e-12) continue;
+    const invW = 1 / wsum;
+    const meanx = mx * invW, meany = my * invW, meanz = mz * invW;
+    const cov = [
+      mxx * invW - meanx * meanx, mxy * invW - meanx * meany, mxz * invW - meanx * meanz,
+      mxy * invW - meanx * meany, myy * invW - meany * meany, myz * invW - meany * meanz,
+      mxz * invW - meanx * meanz, myz * invW - meany * meanz, mzz * invW - meanz * meanz,
+    ];
+    clusters.push({
+      area,
+      normal: new THREE.Vector3(nx / nlen, ny / nlen, nz / nlen),
+      point: new THREE.Vector3(ccx / area, ccy / area, ccz / area),
+      cov,
+      edgeDirs,
+      outward: null,
+      supporting: false,
+    });
+  }
+  if (!clusters.length) return null;
+
+  let gx = 0, gy = 0, gz = 0;
+  for (let i = 0; i < vertexCount; i++) {
+    gx += pos.getX(i); gy += pos.getY(i); gz += pos.getZ(i);
+  }
+  const centroid = new THREE.Vector3(gx / vertexCount, gy / vertexCount, gz / vertexCount);
+
+  let maxAreaAll = 0;
+  for (const c of clusters) if (c.area > maxAreaAll) maxAreaAll = c.area;
+
+  for (const c of clusters) {
+    const n = c.normal.clone();
+    if (n.dot(centroid) - n.dot(c.point) > 0) n.negate();
+    c.outward = n;
+    let maxDist = -Infinity;
+    for (let i = 0; i < vertexCount; i++) {
+      const d = n.x * (pos.getX(i) - c.point.x) + n.y * (pos.getY(i) - c.point.y) + n.z * (pos.getZ(i) - c.point.z);
+      if (d > maxDist) maxDist = d;
+      if (maxDist > supportTol) break;
+    }
+    c.supporting = maxDist <= supportTol;
+  }
+
+  const goodSupport = clusters.filter((c) => c.supporting && c.area >= maxAreaAll * 0.5);
+  const pool = goodSupport.length ? goodSupport : clusters;
+  let poolMax = 0;
+  for (const c of pool) if (c.area > poolMax) poolMax = c.area;
+  const tied = pool.filter((c) => c.area >= poolMax * 0.97);
+  tied.sort((a, b) => {
+    if (a.supporting !== b.supporting) return a.supporting ? -1 : 1;
+    if (Math.abs(a.outward.y - b.outward.y) > 1e-4) return a.outward.y - b.outward.y;
+    return b.area - a.area;
+  });
+  const base = tied[0];
+
+  const yAxis = base.outward.clone().negate().normalize();
+  const candDirs = [];
+  const addDir = (v) => {
+    const p = v.clone().addScaledVector(yAxis, -v.dot(yAxis));
+    const len = p.length();
+    if (len < 1e-5) return;
+    p.divideScalar(len);
+    for (const d of candDirs) if (Math.abs(d.dot(p)) > 0.9995) return;
+    candDirs.push(p);
+  };
+  const eig = eigenSym3(base.cov);
+  addDir(eig[0].vec);
+  addDir(eig[1].vec);
+  for (const e of base.edgeDirs) addDir(new THREE.Vector3(e.x, e.y, e.z));
+  if (!candDirs.length) {
+    addDir(Math.abs(yAxis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1));
+  }
+
+  let best = null;
+  const xTmp = new THREE.Vector3();
+  const zTmp = new THREE.Vector3();
+  for (const dir of candDirs) {
+    for (const sign of [1, -1]) {
+      xTmp.copy(dir).multiplyScalar(sign);
+      zTmp.crossVectors(xTmp, yAxis).normalize();
+      let minX = Infinity, maxX = -Infinity;
+      let minY = Infinity, maxY = -Infinity;
+      let minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < vertexCount; i++) {
+        const px0 = pos.getX(i), py0 = pos.getY(i), pz0 = pos.getZ(i);
+        const x = px0 * xTmp.x + py0 * xTmp.y + pz0 * xTmp.z;
+        const y = px0 * yAxis.x + py0 * yAxis.y + pz0 * yAxis.z;
+        const z = px0 * zTmp.x + py0 * zTmp.y + pz0 * zTmp.z;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const sx = maxX - minX, sy = maxY - minY, sz = maxZ - minZ;
+      const volume = sx * sy * sz;
+      const trace = xTmp.x + yAxis.y + zTmp.z;
+      const angle = Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2)));
+      if (
+        !best ||
+        volume < best.volume * (1 - 1e-3) ||
+        (Math.abs(volume - best.volume) <= best.volume * 1e-3 && angle < best.angle)
+      ) {
+        best = {
+          x: xTmp.clone(),
+          y: yAxis.clone(),
+          z: zTmp.clone(),
+          size: new THREE.Vector3(sx, sy, sz),
+          volume,
+          angle,
+          minX, maxX, minY, maxY, minZ, maxZ,
+        };
+      }
+    }
+  }
+  if (!best) return null;
+
+  const tx = -(best.minX + best.maxX) / 2;
+  const ty = -best.minY;
+  const tz = -(best.minZ + best.maxZ) / 2;
+  const rot = new THREE.Matrix4().set(
+    best.x.x, best.x.y, best.x.z, 0,
+    best.y.x, best.y.y, best.y.z, 0,
+    best.z.x, best.z.y, best.z.z, 0,
+    0, 0, 0, 1,
+  );
+  const matrix = new THREE.Matrix4().makeTranslation(tx, ty, tz).multiply(rot);
+  return {
+    matrix,
+    size: best.size,
+    volumeBefore,
+    volumeAfter: best.volume,
+    supportArea: base.area,
+  };
+}
+
+/**
+ * Выбирает ориентацию «поставить ровно»: ставит модель на самую крупную
+ * плоскую грань (по площади), а для органических моделей без выраженной
+ * плоскости — на минимальный описанный бокс. Результат — матрица, которая
+ * выравнивает модель и кладёт её на пол (min Y = 0, центр по X/Z в нуле).
+ */
+export function computeSmartOrientation(geometry) {
+  const planar = computePlanarSupportOrientation(geometry);
+  if (planar) return planar;
+  return computeMinimalBoxOrientation(geometry);
 }
 
 /**
