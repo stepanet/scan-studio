@@ -30,10 +30,12 @@
           </button>
           <button class="btn btn-ghost" id="installBtn" type="button" hidden title="Установить приложение для работы офлайн">Установить</button>
           <a class="btn btn-ghost" href="./help.html" id="helpLink" title="Руководство и подсказки">Помощь</a>
+          <button class="btn btn-ghost" id="shortcutsBtn" type="button" title="Горячие клавиши (?)" aria-label="Горячие клавиши">?</button>
+          <button class="btn btn-ghost" id="langToggle" type="button" title="Switch language" aria-label="Switch language">EN</button>
           <button class="btn btn-ghost" id="snapshotBtn" disabled title="Сохранить снимок модели в PNG">Снимок PNG</button>
           <button class="btn btn-ghost" id="pageResetBtn" type="button" title="Сбросить страницу к начальному состоянию: модель, параметры и сохранённую сессию">Сброс страницы</button>
           <button class="btn btn-primary" id="openBtn">Открыть скан</button>
-          <input type="file" id="fileInput" accept=".stl,.obj,.ply,.glb,.gltf" multiple hidden />
+          <input type="file" id="fileInput" accept=".stl,.obj,.ply,.glb,.gltf,.3mf,.scanproj" multiple hidden />
         </div>
       </header>
 
@@ -140,7 +142,27 @@
             <span>Мин. толщина стенки, мм</span>
             <input type="number" id="printMinWall" value="0.8" min="0.05" max="50" step="0.05" inputmode="decimal" />
           </label>
-          <button class="btn btn-block" id="printCheckBtn" type="button">Проверить печать</button>
+          <div class="size-grid print-bed-grid">
+            <label class="field">
+              <span>Стол X, мм</span>
+              <input type="number" id="printBedX" value="220" min="1" step="1" inputmode="decimal" />
+            </label>
+            <label class="field">
+              <span>Стол Y, мм</span>
+              <input type="number" id="printBedY" value="220" min="1" step="1" inputmode="decimal" />
+            </label>
+            <label class="field">
+              <span>Стол Z, мм</span>
+              <input type="number" id="printBedZ" value="250" min="1" step="1" inputmode="decimal" />
+            </label>
+          </div>
+          <div class="inline-field">
+            <label class="field">
+              <span>Угол нависания, °</span>
+              <input type="number" id="printOverhangAngle" value="45" min="5" max="89" step="1" inputmode="decimal" />
+            </label>
+            <button class="btn btn-accent" id="printCheckBtn" type="button">Проверить печать</button>
+          </div>
           <div class="print-result" id="printCheckResult" hidden>
             <div class="health-status" id="printStatus">
               <span class="health-dot"></span>
@@ -151,10 +173,16 @@
               <div><span>Минимальный Z</span><b id="printMinZ">—</b></div>
               <div><span>Самопересечения</span><b id="printSelf">—</b></div>
               <div><span>Тонкие места</span><b id="printThin">—</b></div>
+              <div><span>Габариты</span><b id="printSize">—</b></div>
+              <div><span>Нависания</span><b id="printOverhang">—</b></div>
             </div>
             <ul class="print-notes" id="printNotes"></ul>
           </div>
-          <p class="hint">Эвристика: число оболочек, минимальный Z (модель на столе), самопересечения и тонкие стенки по нормалям. Проверка ориентировочная — перед печатью посмотрите модель в слайсере.</p>
+          <label class="check">
+            <input type="checkbox" id="printOverhangShow" checked />
+            <span>Показывать нависания цветом на модели</span>
+          </label>
+          <p class="hint">Эвристика: число оболочек, минимальный Z (модель на столе), самопересечения, тонкие стенки и нависания (грани, смотрящие вниз круче заданного угла). Проверка ориентировочная — перед печатью посмотрите модель в слайсере.</p>
         </section>
 
         <section class="panel">
@@ -248,9 +276,10 @@
             <button class="btn btn-block" id="simplifyBtn">Упростить</button>
           </div>
 
-          <div class="row">
-            <button class="btn btn-ghost" id="undoBtn" disabled>Отменить <kbd>U</kbd></button>
-            <button class="btn btn-ghost" id="resetBtn" disabled>Сброс</button>
+          <div class="row row-3">
+            <button class="btn btn-ghost" id="undoBtn" disabled title="Отменить (U или Ctrl+Z)">Отменить <kbd>U</kbd></button>
+            <button class="btn btn-ghost" id="redoBtn" disabled title="Повторить (Ctrl+Shift+Z или Ctrl+Y)">Повторить</button>
+            <button class="btn btn-ghost" id="resetBtn" disabled title="Вернуть исходную модель">Сброс</button>
           </div>
         </section>
 
@@ -293,7 +322,25 @@
               <button class="btn" id="cropRemoveBtn">Удалить эту часть</button>
             </div>
             <p class="hint" id="cropHint"></p>
+            <button class="btn btn-block" id="splitBtn" type="button">Разрезать на 2 части (ZIP)</button>
+            <p class="hint">Обе части с зашитыми срезами сохранятся в один ZIP — удобно, если модель не помещается на столе.</p>
           </div>
+        </section>
+
+        <section class="panel">
+          <h2>Полость и дренаж</h2>
+          <div class="size-grid size-grid-2">
+            <label class="field">
+              <span>Толщина стенки, мм</span>
+              <input type="number" id="hollowThickness" value="2" min="0.2" max="50" step="0.1" inputmode="decimal" />
+            </label>
+            <label class="field">
+              <span>Дренажных отверстий</span>
+              <input type="number" id="hollowDrains" value="1" min="0" max="6" step="1" inputmode="numeric" />
+            </label>
+          </div>
+          <button class="btn btn-block" id="hollowBtn" type="button">Сделать полой</button>
+          <p class="hint">Строит внутреннюю оболочку со смещением вдоль нормалей и вырезает дренажные отверстия в нижней части. Эвристика: для печати проверьте модель в слайсере (толщина стенки, самопересечения).</p>
         </section>
 
         <section class="panel">
@@ -302,9 +349,21 @@
             <input type="checkbox" id="measureToggle" />
             <span>Режим измерения <kbd>M</kbd></span>
           </label>
+          <label class="field">
+            <span>Тип измерения</span>
+            <select id="measureKind">
+              <option value="distance">Расстояние (2 точки)</option>
+              <option value="angle">Угол (3 точки)</option>
+              <option value="diameter">Диаметр / радиус (2 точки)</option>
+              <option value="thickness">Толщина стенки (1 клик)</option>
+            </select>
+          </label>
           <p class="hint" id="measureHint">Включите режим измерения и кликните две точки на модели.</p>
           <ul class="measure-list" id="measureList"></ul>
-          <button class="btn btn-ghost btn-block" id="clearMeasuresBtn">Очистить измерения</button>
+          <div class="row">
+            <button class="btn btn-ghost" id="exportMeasuresBtn" type="button">Экспорт CSV</button>
+            <button class="btn btn-ghost" id="clearMeasuresBtn">Очистить измерения</button>
+          </div>
           <div class="calibrate-box" id="calibrateBox" hidden>
             <label class="field">
               <span>Масштаб по измерению</span>
@@ -324,7 +383,11 @@
         <section class="panel">
           <h2>Трансформация</h2>
           <button class="btn btn-accent btn-block" id="smartOrientBtn" title="Найти самую крупную плоскую грань и поставить модель на неё">Поставить ровно</button>
-          <p class="hint">Найдёт самую крупную плоскую грань и поставит модель на неё; для моделей без выраженной плоскости выровняет по минимальному описанному боксу.</p>
+          <label class="check">
+            <input type="checkbox" id="orientStability" checked />
+            <span>Учитывать центр масс и нависания</span>
+          </label>
+          <p class="hint">Найдёт устойчивую плоскую грань с учётом центра масс и площади нависаний (или самую крупную, если галочка снята); для моделей без выраженной плоскости выровняет по минимальному описанному боксу.</p>
 
           <div class="transform-block">
             <div class="tool-head">
@@ -454,7 +517,11 @@
             </label>
             <button class="btn btn-block" id="snapshotPanelBtn" type="button" disabled>Снимок PNG</button>
           </div>
-          <p class="hint">Для прозрачного PNG сетка и подсветка отверстий скрываются. Цвет фона применяется к непрозрачным снимкам. Автосохранение сессии — в IndexedDB браузера.</p>
+          <div class="row">
+            <button class="btn" id="exportProjectBtn" type="button" disabled title="Сохранить модель, оригинал и измерения в .scanproj">Проект .scanproj</button>
+            <button class="btn" id="importProjectBtn" type="button" data-keep-enabled title="Открыть проект .scanproj">Открыть проект</button>
+          </div>
+          <p class="hint">Для прозрачного PNG сетка и подсветка отверстий скрываются. Цвет фона применяется к непрозрачным снимкам. Проект .scanproj хранит модель, оригинал, настройки и измерения. Автосохранение сессии — в IndexedDB браузера.</p>
           <p class="hint autosave-hint" id="autosaveHint">Автосохранение включено: модель восстановится после перезагрузки.</p>
         </section>
       </aside>
@@ -488,7 +555,7 @@
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">⬡</div>
           <h3>Перетащите 3D-скан сюда</h3>
-          <p>STL, OBJ, PLY, GLB · несколько файлов сразу — пакетная обработка · всё локально в браузере</p>
+          <p>STL, OBJ, PLY, GLB, 3MF, проект .scanproj · несколько файлов сразу — пакетная обработка · всё локально в браузере</p>
           <button class="btn btn-primary" id="emptyOpenBtn">Выбрать файл</button>
         </div>
         <div class="busy" id="busy" hidden>
@@ -516,6 +583,30 @@
         <div class="modal-actions">
           <button class="btn" id="resetCancelBtn" type="button">Отмена</button>
           <button class="btn btn-danger" id="resetConfirmBtn" type="button">Сбросить всё</button>
+        </div>
+      </div>
+    </div>
+    <div class="update-banner" id="updateBanner" hidden role="status" aria-live="polite">
+      <span>Доступна новая версия Scan Studio</span>
+      <button class="btn btn-primary" id="updateReloadBtn" type="button">Обновить</button>
+    </div>
+    <div class="modal-backdrop" id="shortcutsModal" hidden role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
+      <div class="modal-card modal-wide">
+        <h3 id="shortcutsModalTitle">Горячие клавиши</h3>
+        <ul class="shortcuts-list">
+          <li><kbd>F</kbd><span>Показать модель целиком</span></li>
+          <li><kbd>B</kbd><span>Кисть-ластик</span></li>
+          <li><kbd>M</kbd><span>Режим измерения</span></li>
+          <li><kbd>R</kbd><span>Ручной поворот</span></li>
+          <li><kbd>W</kbd><span>Каркас (wireframe)</span></li>
+          <li><kbd>C</kbd><span>Удерживать — показать исходную модель</span></li>
+          <li><kbd>U</kbd> / <kbd>Ctrl+Z</kbd><span>Отменить действие</span></li>
+          <li><kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd><span>Повторить действие</span></li>
+          <li><kbd>Esc</kbd><span>Выйти из режима / закрыть подсказку</span></li>
+          <li><kbd>?</kbd><span>Открыть этот список</span></li>
+        </ul>
+        <div class="modal-actions">
+          <button class="btn btn-primary" id="shortcutsCloseBtn" type="button">Понятно</button>
         </div>
       </div>
     </div>

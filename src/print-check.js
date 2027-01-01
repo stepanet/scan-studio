@@ -194,6 +194,12 @@ export function analyzePrint(geometry, options = {}) {
       minThickness: null,
       thinThreshold: minWall,
       candidateTests: 0,
+      size: { x: 0, y: 0, z: 0 },
+      overhangArea: 0,
+      overhangRatio: 0,
+      overhangTriangles: new Uint32Array(0),
+      overhangLimited: false,
+      overhangThresholdDeg: 45,
     };
   }
 
@@ -217,6 +223,12 @@ export function analyzePrint(geometry, options = {}) {
       minThickness: null,
       thinThreshold: minWall,
       candidateTests: 0,
+      size: { x: 0, y: 0, z: 0 },
+      overhangArea: 0,
+      overhangRatio: 0,
+      overhangTriangles: new Uint32Array(0),
+      overhangLimited: false,
+      overhangThresholdDeg: 45,
     };
   }
 
@@ -232,6 +244,43 @@ export function analyzePrint(geometry, options = {}) {
   }
   const diag = Math.hypot(maxPX - minPX, maxPY - minPY, maxPZ - minPZ) || 1;
   const epsilon = diag * 1e-6;
+
+  // ---- Нависания: грани, смотрящие вниз круче порога (по умолчанию 45°) ----
+  const overhangThresholdDeg =
+    Number.isFinite(options.overhangAngle) && options.overhangAngle > 0 && options.overhangAngle < 90
+      ? options.overhangAngle
+      : 45;
+  const overhangCos = Math.cos((overhangThresholdDeg * Math.PI) / 180);
+  const overhangGuard = Math.max((maxPY - minPY) * 1e-3, diag * 1e-4);
+  const MAX_OVERHANG_TRIS = 160000;
+  let overhangArea = 0;
+  let totalSurfaceArea = 0;
+  let overhangLimited = false;
+  const overhangList = [];
+  for (let t = 0; t < triCount; t++) {
+    const ia = index[t * 3] * 3;
+    const ib = index[t * 3 + 1] * 3;
+    const ic = index[t * 3 + 2] * 3;
+    const ax = pos[ia], ay = pos[ia + 1], az = pos[ia + 2];
+    const bx = pos[ib], by = pos[ib + 1], bz = pos[ib + 2];
+    const cx = pos[ic], cy = pos[ic + 1], cz = pos[ic + 2];
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-16) continue;
+    const triArea = len * 0.5;
+    totalSurfaceArea += triArea;
+    const nY = ny / len;
+    if (nY >= -overhangCos) continue;
+    const centroidY = (ay + by + cy) / 3;
+    if (centroidY <= minPY + overhangGuard) continue;
+    overhangArea += triArea;
+    if (overhangList.length < MAX_OVERHANG_TRIS) overhangList.push(t);
+    else overhangLimited = true;
+  }
 
   // AABB треугольников.
   const minX = new Float32Array(triCount);
@@ -538,5 +587,11 @@ export function analyzePrint(geometry, options = {}) {
     minThickness,
     thinThreshold: minWall,
     candidateTests,
+    size: { x: maxPX - minPX, y: maxPY - minPY, z: maxPZ - minPZ },
+    overhangArea,
+    overhangRatio: totalSurfaceArea > 0 ? overhangArea / totalSurfaceArea : 0,
+    overhangTriangles: Uint32Array.from(overhangList),
+    overhangLimited,
+    overhangThresholdDeg,
   };
 }

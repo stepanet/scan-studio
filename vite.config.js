@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -13,7 +14,9 @@ function walkFiles(dir, out = []) {
 }
 
 // Генерирует precache-манифест для Service Worker: после сборки в dist/sw.js
-// подставляется точный список файлов (включая хешированные бандлы и воркер).
+// подставляется точный список файлов (включая хешированные бандлы и воркер)
+// и версия кэша по хешу содержимого сборки. При изменении любого файла
+// версия меняется, и старый кэш удаляется при активации нового SW.
 function swPrecacheManifest() {
   let outDir = '';
   return {
@@ -25,16 +28,33 @@ function swPrecacheManifest() {
     closeBundle() {
       const swPath = path.join(outDir, 'sw.js');
       if (!fs.existsSync(swPath)) return;
-      const urls = walkFiles(outDir)
-        .map((file) => path.relative(outDir, file).split(path.sep).join('/'))
-        .filter((rel) => rel !== 'sw.js' && !rel.endsWith('.map'))
-        .sort();
-      const marker = '/*__PRECACHE_URLS__*/[]';
+      const files = walkFiles(outDir)
+        .map((file) => ({
+          file,
+          rel: path.relative(outDir, file).split(path.sep).join('/'),
+        }))
+        .filter(({ rel }) => rel !== 'sw.js' && !rel.endsWith('.map'))
+        .sort((a, b) => a.rel.localeCompare(b.rel));
+      const urls = files.map(({ rel }) => rel);
+      const hash = crypto.createHash('sha256');
+      for (const { file, rel } of files) {
+        hash.update(rel);
+        hash.update('\0');
+        hash.update(fs.readFileSync(file));
+        hash.update('\0');
+      }
+      const version = `scan-studio-${hash.digest('hex').slice(0, 12)}`;
       let sw = fs.readFileSync(swPath, 'utf8');
+      const marker = '/*__PRECACHE_URLS__*/[]';
+      const cacheMarker = "/*__CACHE_VERSION__*/'scan-studio-v3'";
       if (!sw.includes(marker)) {
         throw new Error('sw.js: не найден маркер для precache-манифеста');
       }
+      if (!sw.includes(cacheMarker)) {
+        throw new Error('sw.js: не найден маркер версии кэша');
+      }
       sw = sw.replace(marker, JSON.stringify(urls));
+      sw = sw.replace(cacheMarker, JSON.stringify(version));
       fs.writeFileSync(swPath, sw);
     },
   };

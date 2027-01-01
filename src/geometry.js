@@ -1958,6 +1958,200 @@ export function cropByPlane(geometry, axis, value, keepPositive = true) {
   };
 }
 
+/**
+ * Разрезает модель плоскостью на две части (положительную и отрицательную
+ * сторону) и по желанию зашивает срезы плоскими крышками.
+ */
+export function splitByPlane(geometry, axis, value, options = {}) {
+  const cap = options.cap !== false;
+  const makePart = (keepPositive) => {
+    const res = cropByPlane(geometry, axis, value, keepPositive);
+    if (!res.geometry) return { geometry: null, keptTriangles: 0, capped: 0 };
+    let geo = res.geometry;
+    let capped = 0;
+    if (cap) {
+      const capRes = capCutPlane(geo, axis, value);
+      if (capRes.holesFilled > 0) {
+        geo.dispose();
+        geo = capRes.geometry;
+        capped = capRes.holesFilled;
+      } else {
+        capRes.geometry.dispose();
+      }
+    }
+    return { geometry: geo, keptTriangles: res.keptTriangles, capped };
+  };
+  const positive = makePart(true);
+  const negative = makePart(false);
+  return { positive, negative };
+}
+
+/**
+ * Делает модель полой: строит внутреннюю оболочку со смещением вдоль
+ * нормалей на толщину стенки и (по желанию) вырезает дренажные отверстия
+ * в нижней части внешней и внутренней поверхностей.
+ * Результат эвристический — для печати проверяйте модель в слайсере.
+ */
+export function hollowGeometry(geometry, options = {}) {
+  const thickness = Number.isFinite(options.thickness) && options.thickness > 0 ? options.thickness : 2;
+  const drainHoles = Math.max(0, Math.min(6, Math.round(options.drainHoles ?? 1)));
+  const pos = geometry.getAttribute('position');
+  const index = geometry.getIndex();
+  if (!pos || !index) throw new Error('Для создания полости нужна индексированная геометрия');
+  const vCount = pos.count;
+  const triCount = Math.floor(index.count / 3);
+  if (!vCount || !triCount) throw new Error('Модель пустая');
+
+  const size = boundingSize(geometry);
+  const minDim = Math.min(size.x, size.y, size.z);
+  const diag = boundingDiagonal(geometry) || 1;
+  if (thickness >= minDim * 0.49) {
+    throw new Error(`Толщина стенки ${thickness.toFixed(2)} мм слишком велика: минимум модели ${minDim.toFixed(2)} мм`);
+  }
+
+  const posArr = pos.array;
+  const idxArr = index.array;
+  const normals = new Float64Array(vCount * 3);
+  for (let t = 0; t < triCount; t++) {
+    const ia = idxArr[t * 3], ib = idxArr[t * 3 + 1], ic = idxArr[t * 3 + 2];
+    const ax = posArr[ia * 3], ay = posArr[ia * 3 + 1], az = posArr[ia * 3 + 2];
+    const e1x = posArr[ib * 3] - ax, e1y = posArr[ib * 3 + 1] - ay, e1z = posArr[ib * 3 + 2] - az;
+    const e2x = posArr[ic * 3] - ax, e2y = posArr[ic * 3 + 1] - ay, e2z = posArr[ic * 3 + 2] - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    for (const vi of [ia, ib, ic]) {
+      normals[vi * 3] += nx; normals[vi * 3 + 1] += ny; normals[vi * 3 + 2] += nz;
+    }
+  }
+  for (let i = 0; i < vCount; i++) {
+    const nx = normals[i * 3], ny = normals[i * 3 + 1], nz = normals[i * 3 + 2];
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-14) {
+      normals[i * 3] = nx / len; normals[i * 3 + 1] = ny / len; normals[i * 3 + 2] = nz / len;
+    } else {
+      normals[i * 3] = 0; normals[i * 3 + 1] = 0; normals[i * 3 + 2] = 0;
+    }
+  }
+
+  const totalVerts = vCount * 2;
+  const outPos = new Float32Array(totalVerts * 3);
+  let minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < vCount; i++) {
+    const o = i * 3;
+    const px = posArr[o], py = posArr[o + 1], pz = posArr[o + 2];
+    outPos[o] = px;
+    outPos[o + 1] = py;
+    outPos[o + 2] = pz;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+    const innerO = (vCount + i) * 3;
+    outPos[innerO] = px - normals[o] * thickness;
+    outPos[innerO + 1] = py - normals[o + 1] * thickness;
+    outPos[innerO + 2] = pz - normals[o + 2] * thickness;
+  }
+
+  const colorAttr = geometry.getAttribute('color');
+  const uvAttr = geometry.getAttribute('uv');
+  const outColor = colorAttr ? new Float32Array(totalVerts * 3) : null;
+  const outUv = uvAttr ? new Float32Array(totalVerts * 2) : null;
+  if (outColor) {
+    const ca = colorAttr.array;
+    const cn = colorAttr.normalized ? 1 / (ca instanceof Uint16Array ? 65535 : 255) : 1;
+    for (let i = 0; i < vCount; i++) {
+      for (let k = 0; k < 3; k++) {
+        const val = ca[i * 3 + k] * cn;
+        outColor[i * 3 + k] = val;
+        outColor[(vCount + i) * 3 + k] = val;
+      }
+    }
+  }
+  if (outUv) {
+    const ua = uvAttr.array;
+    const un = uvAttr.normalized ? 1 / (ua instanceof Uint16Array ? 65535 : 255) : 1;
+    for (let i = 0; i < vCount; i++) {
+      for (let k = 0; k < 2; k++) {
+        const val = ua[i * 2 + k] * un;
+        outUv[i * 2 + k] = val;
+        outUv[(vCount + i) * 2 + k] = val;
+      }
+    }
+  }
+
+  // Находим нижние грани для дренажных отверстий.
+  const outerBottom = [];
+  const innerBottom = [];
+  const bottomTol = Math.max(diag * 1e-4, thickness * 0.08);
+  for (let t = 0; t < triCount; t++) {
+    const ia = idxArr[t * 3], ib = idxArr[t * 3 + 1], ic = idxArr[t * 3 + 2];
+    const ay = posArr[ia * 3 + 1], by = posArr[ib * 3 + 1], cy = posArr[ic * 3 + 1];
+    // Нижняя грань: все вершины на дне; нормаль смотрит вниз (проверяем по
+    // геометрии грани, а не по усреднённым нормалям вершин, которые на
+    // острых рёбрах направлены по диагонали).
+    if (Math.max(ay, by, cy) > minY + bottomTol) continue;
+    const nx = normals[ia * 3] + normals[ib * 3] + normals[ic * 3];
+    const ny = normals[ia * 3 + 1] + normals[ib * 3 + 1] + normals[ic * 3 + 1];
+    const nz = normals[ia * 3 + 2] + normals[ib * 3 + 2] + normals[ic * 3 + 2];
+    if (ny >= -Math.hypot(nx, nz) * 0.7) continue;
+    const ocx = (posArr[ia * 3] + posArr[ib * 3] + posArr[ic * 3]) / 3;
+    const ocz = (posArr[ia * 3 + 2] + posArr[ib * 3 + 2] + posArr[ic * 3 + 2]) / 3;
+    outerBottom.push({ t, cx: ocx, cz: ocz });
+    const icx = (outPos[(vCount + ia) * 3] + outPos[(vCount + ib) * 3] + outPos[(vCount + ic) * 3]) / 3;
+    const icz = (outPos[(vCount + ia) * 3 + 2] + outPos[(vCount + ib) * 3 + 2] + outPos[(vCount + ic) * 3 + 2]) / 3;
+    innerBottom.push({ t, cx: icx, cz: icz });
+  }
+  const removedOuter = new Set();
+  const removedInner = new Set();
+  if (drainHoles > 0) {
+    let cx = 0, cz = 0;
+    if (outerBottom.length) {
+      for (const item of outerBottom) { cx += item.cx; cz += item.cz; }
+      cx /= outerBottom.length;
+      cz /= outerBottom.length;
+    }
+    const pick = (list, count, targetSet) => {
+      const sorted = list.slice().sort(
+        (a, b) => Math.hypot(a.cx - cx, a.cz - cz) - Math.hypot(b.cx - cx, b.cz - cz),
+      );
+      for (let i = 0; i < Math.min(count, sorted.length); i++) targetSet.add(sorted[i].t);
+    };
+    pick(outerBottom, drainHoles, removedOuter);
+    pick(innerBottom, drainHoles, removedInner);
+  }
+
+  const outIndex = [];
+  for (let t = 0; t < triCount; t++) {
+    if (removedOuter.has(t)) continue;
+    outIndex.push(idxArr[t * 3], idxArr[t * 3 + 1], idxArr[t * 3 + 2]);
+  }
+  for (let t = 0; t < triCount; t++) {
+    if (removedInner.has(t)) continue;
+    // Внутренняя оболочка смотрит внутрь полости — разворачиваем обход.
+    outIndex.push(
+      vCount + idxArr[t * 3],
+      vCount + idxArr[t * 3 + 2],
+      vCount + idxArr[t * 3 + 1],
+    );
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  if (outColor) out.setAttribute('color', new THREE.BufferAttribute(outColor, 3));
+  if (outUv) out.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  out.setIndex(outIndex);
+  out.computeVertexNormals();
+  out.computeBoundingBox();
+  out.computeBoundingSphere();
+  return {
+    geometry: out,
+    thickness,
+    drainHoles,
+    removedOuter: removedOuter.size,
+    removedInner: removedInner.size,
+    triangles: outIndex.length / 3,
+  };
+}
+
 // ---------- Умная ориентация (минимальный описанный бокс) ----------
 
 /** Собственные векторы симметричной матрицы 3×3 (метод Якоби). */
@@ -2269,7 +2463,7 @@ function computeMinimalBoxOrientation(geometry) {
  * смотрит вниз, длинная сторона — вдоль X). Возвращает null, если выраженной
  * плоской грани нет — тогда вызывающий код использует минимальный бокс.
  */
-function computePlanarSupportOrientation(geometry) {
+function computePlanarSupportOrientation(geometry, options = {}) {
   const pos = geometry.getAttribute('position');
   const index = geometry.getIndex();
   if (!pos || !pos.count || !index) return null;
@@ -2466,75 +2660,184 @@ function computePlanarSupportOrientation(geometry) {
     c.supporting = maxDist <= supportTol;
   }
 
+  // Центр масс: по объёму для замкнутой модели, иначе по площади поверхности.
+  geometry.computeBoundingBox();
+  const ref = geometry.boundingBox.getCenter(new THREE.Vector3());
+  let vol6 = 0;
+  let vcx = 0, vcy = 0, vcz = 0;
+  let areaSum = 0;
+  let acx = 0, acy = 0, acz = 0;
+  for (let t = 0; t < triCount; t++) {
+    if (triArea[t] <= 0) continue;
+    const ia = idx[t * 3], ib = idx[t * 3 + 1], ic = idx[t * 3 + 2];
+    const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
+    const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
+    const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+    const arx = ax - ref.x, ary = ay - ref.y, arz = az - ref.z;
+    const brx = bx - ref.x, bry = by - ref.y, brz = bz - ref.z;
+    const crx = cx - ref.x, cry = cy - ref.y, crz = cz - ref.z;
+    const signed6 = arx * (bry * crz - brz * cry) + ary * (brz * crx - brx * crz) + arz * (brx * cry - bry * crx);
+    vol6 += signed6;
+    vcx += signed6 * (ref.x + ax + bx + cx);
+    vcy += signed6 * (ref.y + ay + by + cy);
+    vcz += signed6 * (ref.z + az + bz + cz);
+    const a = triArea[t];
+    areaSum += a;
+    acx += triCx[t] * a; acy += triCy[t] * a; acz += triCz[t] * a;
+  }
+  let massCenter;
+  if (Math.abs(vol6) > Math.pow(diag, 3) * 1e-9) {
+    const k = 1 / (4 * vol6);
+    massCenter = new THREE.Vector3(vcx * k, vcy * k, vcz * k);
+  } else if (areaSum > 0) {
+    massCenter = new THREE.Vector3(acx / areaSum, acy / areaSum, acz / areaSum);
+  } else {
+    massCenter = centroid.clone();
+  }
+
   const goodSupport = clusters.filter((c) => c.supporting && c.area >= maxAreaAll * 0.5);
   const pool = goodSupport.length ? goodSupport : clusters;
   let poolMax = 0;
   for (const c of pool) if (c.area > poolMax) poolMax = c.area;
-  const tied = pool.filter((c) => c.area >= poolMax * 0.97);
-  tied.sort((a, b) => {
-    if (a.supporting !== b.supporting) return a.supporting ? -1 : 1;
-    if (Math.abs(a.outward.y - b.outward.y) > 1e-4) return a.outward.y - b.outward.y;
-    return b.area - a.area;
-  });
-  const base = tied[0];
 
-  const yAxis = base.outward.clone().negate().normalize();
-  const candDirs = [];
-  const addDir = (v) => {
-    const p = v.clone().addScaledVector(yAxis, -v.dot(yAxis));
-    const len = p.length();
-    if (len < 1e-5) return;
-    p.divideScalar(len);
-    for (const d of candDirs) if (Math.abs(d.dot(p)) > 0.9995) return;
-    candDirs.push(p);
-  };
-  const eig = eigenSym3(base.cov);
-  addDir(eig[0].vec);
-  addDir(eig[1].vec);
-  for (const e of base.edgeDirs) addDir(new THREE.Vector3(e.x, e.y, e.z));
-  if (!candDirs.length) {
-    addDir(Math.abs(yAxis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1));
-  }
+  const fitBase = (base) => {
+    const yAxis = base.outward.clone().negate().normalize();
+    const candDirs = [];
+    const addDir = (v) => {
+      const p = v.clone().addScaledVector(yAxis, -v.dot(yAxis));
+      const len = p.length();
+      if (len < 1e-5) return;
+      p.divideScalar(len);
+      for (const d of candDirs) if (Math.abs(d.dot(p)) > 0.9995) return;
+      candDirs.push(p);
+    };
+    const eig = eigenSym3(base.cov);
+    addDir(eig[0].vec);
+    addDir(eig[1].vec);
+    for (const e of base.edgeDirs) addDir(new THREE.Vector3(e.x, e.y, e.z));
+    if (!candDirs.length) {
+      addDir(Math.abs(yAxis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1));
+    }
 
-  let best = null;
-  const xTmp = new THREE.Vector3();
-  const zTmp = new THREE.Vector3();
-  for (const dir of candDirs) {
-    for (const sign of [1, -1]) {
-      xTmp.copy(dir).multiplyScalar(sign);
-      zTmp.crossVectors(xTmp, yAxis).normalize();
-      let minX = Infinity, maxX = -Infinity;
-      let minY = Infinity, maxY = -Infinity;
-      let minZ = Infinity, maxZ = -Infinity;
-      for (let i = 0; i < vertexCount; i++) {
-        const px0 = pos.getX(i), py0 = pos.getY(i), pz0 = pos.getZ(i);
-        const x = px0 * xTmp.x + py0 * xTmp.y + pz0 * xTmp.z;
-        const y = px0 * yAxis.x + py0 * yAxis.y + pz0 * yAxis.z;
-        const z = px0 * zTmp.x + py0 * zTmp.y + pz0 * zTmp.z;
-        if (x < minX) minX = x; if (x > maxX) maxX = x;
-        if (y < minY) minY = y; if (y > maxY) maxY = y;
-        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-      }
-      const sx = maxX - minX, sy = maxY - minY, sz = maxZ - minZ;
-      const volume = sx * sy * sz;
-      const trace = xTmp.x + yAxis.y + zTmp.z;
-      const angle = Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2)));
-      if (
-        !best ||
-        volume < best.volume * (1 - 1e-3) ||
-        (Math.abs(volume - best.volume) <= best.volume * 1e-3 && angle < best.angle)
-      ) {
-        best = {
-          x: xTmp.clone(),
-          y: yAxis.clone(),
-          z: zTmp.clone(),
-          size: new THREE.Vector3(sx, sy, sz),
-          volume,
-          angle,
-          minX, maxX, minY, maxY, minZ, maxZ,
-        };
+    let bestFit = null;
+    const xTmp = new THREE.Vector3();
+    const zTmp = new THREE.Vector3();
+    for (const dir of candDirs) {
+      for (const sign of [1, -1]) {
+        xTmp.copy(dir).multiplyScalar(sign);
+        zTmp.crossVectors(xTmp, yAxis).normalize();
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        let minZ = Infinity, maxZ = -Infinity;
+        for (let i = 0; i < vertexCount; i++) {
+          const px0 = pos.getX(i), py0 = pos.getY(i), pz0 = pos.getZ(i);
+          const x = px0 * xTmp.x + py0 * xTmp.y + pz0 * xTmp.z;
+          const y = px0 * yAxis.x + py0 * yAxis.y + pz0 * yAxis.z;
+          const z = px0 * zTmp.x + py0 * zTmp.y + pz0 * zTmp.z;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        const sx = maxX - minX, sy = maxY - minY, sz = maxZ - minZ;
+        const volume = sx * sy * sz;
+        const trace = xTmp.x + yAxis.y + zTmp.z;
+        const angle = Math.acos(Math.max(-1, Math.min(1, (trace - 1) / 2)));
+        if (
+          !bestFit ||
+          volume < bestFit.volume * (1 - 1e-3) ||
+          (Math.abs(volume - bestFit.volume) <= bestFit.volume * 1e-3 && angle < bestFit.angle)
+        ) {
+          bestFit = {
+            x: xTmp.clone(),
+            y: yAxis.clone(),
+            z: zTmp.clone(),
+            size: new THREE.Vector3(sx, sy, sz),
+            volume,
+            angle,
+            minX, maxX, minY, maxY, minZ, maxZ,
+          };
+        }
       }
     }
+    return bestFit;
+  };
+
+  // Оценка устойчивости и нависаний для готовой ориентации.
+  const scoreFit = (base, fit) => {
+    if (!fit) return { score: Infinity, overhangRatio: 1, stable: false };
+    const yAxis = fit.y;
+    const normalYLimit = -Math.SQRT1_2; // нависание круче 45° от вертикали
+    let overhangArea = 0;
+    const yGuard = Math.max((fit.maxY - fit.minY) * 1e-3, diag * 1e-4);
+    for (let t = 0; t < triCount; t++) {
+      if (triArea[t] <= 0) continue;
+      const nY = triN[t * 3] * yAxis.x + triN[t * 3 + 1] * yAxis.y + triN[t * 3 + 2] * yAxis.z;
+      if (nY >= normalYLimit) continue;
+      const cy0 = triCx[t] * yAxis.x + triCy[t] * yAxis.y + triCz[t] * yAxis.z;
+      if (cy0 > fit.minY + yGuard) overhangArea += triArea[t];
+    }
+    // Проекция центра масс на опорную грань (по габариту вершин на плоскости опоры).
+    let supMinX = Infinity, supMaxX = -Infinity, supMinZ = Infinity, supMaxZ = -Infinity;
+    const planeTol2 = planeTol * 2;
+    for (let i = 0; i < vertexCount; i++) {
+      const px0 = pos.getX(i), py0 = pos.getY(i), pz0 = pos.getZ(i);
+      const d = base.outward.x * (px0 - base.point.x) + base.outward.y * (py0 - base.point.y) + base.outward.z * (pz0 - base.point.z);
+      if (Math.abs(d) > planeTol2) continue;
+      const x = px0 * fit.x.x + py0 * fit.x.y + pz0 * fit.x.z;
+      const z = px0 * fit.z.x + py0 * fit.z.y + pz0 * fit.z.z;
+      if (x < supMinX) supMinX = x; if (x > supMaxX) supMaxX = x;
+      if (z < supMinZ) supMinZ = z; if (z > supMaxZ) supMaxZ = z;
+    }
+    if (!(supMaxX > supMinX)) {
+      supMinX = fit.minX; supMaxX = fit.maxX;
+      supMinZ = fit.minZ; supMaxZ = fit.maxZ;
+    }
+    const comX = massCenter.x * fit.x.x + massCenter.y * fit.x.y + massCenter.z * fit.x.z;
+    const comZ = massCenter.x * fit.z.x + massCenter.y * fit.z.y + massCenter.z * fit.z.z;
+    const halfX = Math.max((supMaxX - supMinX) / 2, diag * 1e-6);
+    const halfZ = Math.max((supMaxZ - supMinZ) / 2, diag * 1e-6);
+    const dx = (comX - (supMinX + supMaxX) / 2) / halfX;
+    const dz = (comZ - (supMinZ + supMaxZ) / 2) / halfZ;
+    const comDist = Math.hypot(dx, dz);
+    const stable = comDist <= 1.02;
+    const overhangRatio = totalArea > 0 ? overhangArea / totalArea : 0;
+    const heightRatio = (fit.maxY - fit.minY) / Math.max(diag, 1e-9);
+    const areaPenalty = 1 - Math.min(1, base.area / Math.max(maxAreaAll, 1e-12));
+    const score =
+      overhangRatio * 2.5 +
+      (stable ? 0 : 3 + comDist) +
+      comDist * 0.08 +
+      heightRatio * 0.08 +
+      areaPenalty * 0.12;
+    return { score, overhangRatio, stable, comDist, overhangArea };
+  };
+
+  let chosenBase = pool[0];
+  let best = null;
+  if (options && options.stability) {
+    const candidates = pool.slice().sort((a, b) => b.area - a.area).slice(0, 12);
+    let bestScore = null;
+    for (const cand of candidates) {
+      const fit = fitBase(cand);
+      if (!fit) continue;
+      const q = scoreFit(cand, fit);
+      if (!bestScore || q.score < bestScore.score) {
+        chosenBase = cand;
+        best = fit;
+        bestScore = q;
+      }
+    }
+    if (best && bestScore) best.quality = bestScore;
+  } else {
+    const tied = pool.filter((c) => c.area >= poolMax * 0.97);
+    tied.sort((a, b) => {
+      if (a.supporting !== b.supporting) return a.supporting ? -1 : 1;
+      if (Math.abs(a.outward.y - b.outward.y) > 1e-4) return a.outward.y - b.outward.y;
+      return b.area - a.area;
+    });
+    chosenBase = tied[0] || pool[0];
+    best = fitBase(chosenBase);
+    if (best) best.quality = scoreFit(chosenBase, best);
   }
   if (!best) return null;
 
@@ -2553,7 +2856,9 @@ function computePlanarSupportOrientation(geometry) {
     size: best.size,
     volumeBefore,
     volumeAfter: best.volume,
-    supportArea: base.area,
+    supportArea: chosenBase.area,
+    overhangRatio: best.quality ? best.quality.overhangRatio : 0,
+    stable: best.quality ? best.quality.stable : true,
   };
 }
 
@@ -2563,8 +2868,8 @@ function computePlanarSupportOrientation(geometry) {
  * плоскости — на минимальный описанный бокс. Результат — матрица, которая
  * выравнивает модель и кладёт её на пол (min Y = 0, центр по X/Z в нуле).
  */
-export function computeSmartOrientation(geometry) {
-  const planar = computePlanarSupportOrientation(geometry);
+export function computeSmartOrientation(geometry, options = {}) {
+  const planar = computePlanarSupportOrientation(geometry, options);
   if (planar) return planar;
   return computeMinimalBoxOrientation(geometry);
 }

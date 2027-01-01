@@ -1,7 +1,9 @@
 // Service Worker Scan Studio: при установке кэширует оболочку и все
 // хешированные ассеты из манифеста, сгенерированного при сборке
 // (vite.config.js), чтобы приложение открывалось офлайн.
-const CACHE_NAME = 'scan-studio-v3';
+// Версия кэша подставляется сборкой по содержимому dist/ — после обновления
+// приложения старый кэш автоматически удаляется при активации нового SW.
+const CACHE_NAME = /*__CACHE_VERSION__*/'scan-studio-v3';
 // Подставляется Vite-плагином при сборке списком файлов из dist/.
 const PRECACHE_URLS = /*__PRECACHE_URLS__*/[];
 
@@ -20,15 +22,23 @@ async function cacheUrl(cache, url) {
 }
 
 self.addEventListener('install', (event) => {
+  // Не вызываем skipWaiting() автоматически: новая версия ждёт, пока
+  // пользователь нажмёт «Обновить» в баннере, чтобы не подменить ассеты
+  // у уже открытой вкладки.
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
       const urls = new Set(PRECACHE_URLS.map((p) => scopeUrl(p)));
       urls.add(scopeUrl(''));
       await Promise.all([...urls].map((u) => cacheUrl(cache, u)));
-      await self.skipWaiting();
     })(),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -46,6 +56,9 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // Запросы с Range (например, большие файлы) не кэшируем.
+  if (req.headers.has('range')) return;
 
   // Навигация: сначала сеть, при офлайне — сохранённая страница.
   if (req.mode === 'navigate') {

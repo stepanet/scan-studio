@@ -117,6 +117,31 @@ export function makeZip(entries) {
   return out;
 }
 
+/** Читает ZIP, созданный makeZip (метод store, без сжатия). */
+export function readZipEntries(data) {
+  const bytes = toBytes(data);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  const out = new Map();
+  let offset = 0;
+  while (offset + 4 <= bytes.byteLength && view.getUint32(offset, true) === 0x04034b50) {
+    if (offset + 30 > bytes.byteLength) break;
+    const method = view.getUint16(offset + 8, true);
+    const size = view.getUint32(offset + 18, true);
+    const nameLen = view.getUint16(offset + 26, true);
+    const extraLen = view.getUint16(offset + 28, true);
+    if (method !== 0) throw new Error('ZIP с сжатием не поддерживается');
+    const nameStart = offset + 30;
+    const dataStart = nameStart + nameLen + extraLen;
+    if (dataStart + size > bytes.byteLength) throw new Error('Повреждённый ZIP');
+    const name = decoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
+    out.set(name, bytes.subarray(dataStart, dataStart + size));
+    offset = dataStart + size;
+  }
+  if (!out.size) throw new Error('ZIP пуст или повреждён');
+  return out;
+}
+
 function escapeXml(value) {
   return String(value)
     .replace(/&/g, '&amp;')

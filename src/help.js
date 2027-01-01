@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import demoUrl from '../samples/demo.stl?url';
 import { initTheme } from './theme.js';
+import { initI18n } from './i18n.js';
 
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -14,6 +15,7 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const hero = initHero();
 initTheme({ onChange: (theme) => hero?.applyTheme(theme) });
+initI18n();
 
 /* ==========================================================================
    Nav state

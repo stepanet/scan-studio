@@ -1457,6 +1457,87 @@ body.is-busy .sidebar {
   opacity: 0.45;
 }
 
+/* ---------- Баннер обновления PWA ---------- */
+.update-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
+  transform: translateX(-50%);
+  font-size: 13px;
+}
+
+.update-banner[hidden] {
+  display: none;
+}
+
+.row.row-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.row.row-3 .btn {
+  padding-left: 6px;
+  padding-right: 6px;
+  font-size: 12px;
+}
+
+.size-grid.size-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.print-bed-grid {
+  margin: 8px 0 4px;
+}
+
+.print-bed-grid .field,
+.size-grid-2 .field {
+  margin-top: 0;
+}
+
+.print-bed-grid input[type='number'],
+.size-grid-2 input[type='number'] {
+  font-size: 12.5px;
+}
+
+.modal-card.modal-wide {
+  width: min(480px, 100%);
+}
+
+.shortcuts-list {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.shortcuts-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.shortcuts-list kbd {
+  min-width: 96px;
+  text-align: center;
+  flex: 0 0 auto;
+}
+
+.shortcuts-list span {
+  color: var(--muted);
+}
+
 /* ---------- Modal ---------- */
 .modal-backdrop {
   position: fixed;

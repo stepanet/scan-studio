@@ -196,21 +196,61 @@ async function runOp(op, payload, report) {
     }
     case 'smartOrient': {
       report(0.05, 'Подбор ориентации…');
-      const res = G.computeSmartOrientation(geo());
+      const res = G.computeSmartOrientation(geo(), { stability: !!payload.options?.stability });
       report(1, 'Готово');
       return {
         matrix: res.matrix.toArray(),
         size: { x: res.size.x, y: res.size.y, z: res.size.z },
         volumeBefore: res.volumeBefore,
         volumeAfter: res.volumeAfter,
+        overhangRatio: res.overhangRatio ?? 0,
+        stable: res.stable !== false,
+        supportArea: res.supportArea ?? 0,
       };
     }
     case 'printCheck': {
       const opts = payload.options || {};
       const res = analyzePrint(geo(), {
         minWall: opts.minWall,
+        overhangAngle: opts.overhangAngle,
         onProgress: report,
       });
+      return res;
+    }
+    case 'split': {
+      const opts = payload.options || {};
+      report(0.05, 'Разрез на части…');
+      const res = G.splitByPlane(geo(), opts.axis || 'x', opts.value || 0, { cap: opts.cap !== false });
+      const out = {
+        positive: null,
+        negative: null,
+        positiveTriangles: res.positive.keptTriangles,
+        negativeTriangles: res.negative.keptTriangles,
+      };
+      if (res.positive.geometry) {
+        out.positive = serializeGeometry(res.positive.geometry);
+        out.positiveAnalysis = G.analyzeGeometry(res.positive.geometry);
+        res.positive.geometry.dispose();
+      }
+      if (res.negative.geometry) {
+        out.negative = serializeGeometry(res.negative.geometry);
+        out.negativeAnalysis = G.analyzeGeometry(res.negative.geometry);
+        res.negative.geometry.dispose();
+      }
+      report(1, 'Готово');
+      return out;
+    }
+    case 'hollow': {
+      const opts = payload.options || {};
+      report(0.1, 'Построение полости…');
+      const hollow = G.hollowGeometry(geo(), {
+        thickness: opts.thickness ?? 2,
+        drainHoles: opts.drainHoles ?? 1,
+      });
+      report(0.8, 'Пересчёт сетки…');
+      const res = { ...hollow };
+      geometryResult(res);
+      report(1, 'Готово');
       return res;
     }
     default:
