@@ -1849,6 +1849,10 @@ function resetAllParameters() {
   $('cropPos').value = '50';
   $('cropPosVal').textContent = '50';
   cropAxis = 'x';
+  cropRot = { x: 0, y: 0, z: 0 };
+  $('cropRotX').value = '0';
+  $('cropRotY').value = '0';
+  $('cropRotZ').value = '0';
   for (const btn of document.querySelectorAll('[data-crop-axis]')) {
     btn.classList.toggle('is-active', btn.dataset.cropAxis === 'x');
   }
@@ -3209,9 +3213,32 @@ cropFrame.add(cropPlaneMesh, cropBorder, cropArrow);
 
 let cropMode = false;
 let cropAxis = 'x';
-let cropValue = 0;
+let cropRot = { x: 0, y: 0, z: 0 };
+let cropTilted = false;
 const cropNormal = new THREE.Vector3();
+const cropPoint = new THREE.Vector3();
 const cropCenter = new THREE.Vector3();
+
+function readCropRot(axis) {
+  const el = $(`cropRot${axis.toUpperCase()}`);
+  const v = parseFloat(String(el ? el.value : '0').replace(',', '.'));
+  return Number.isFinite(v) ? Math.max(-180, Math.min(180, v)) : 0;
+}
+
+function cropPlaneObject() {
+  return {
+    normal: [cropNormal.x, cropNormal.y, cropNormal.z],
+    point: [cropPoint.x, cropPoint.y, cropPoint.z],
+  };
+}
+
+function formatCropTilt() {
+  const fmt = (v) => {
+    const n = Number(v.toFixed(1));
+    return String(n);
+  };
+  return `${fmt(cropRot.x)}° / ${fmt(cropRot.y)}° / ${fmt(cropRot.z)}°`;
+}
 
 function updateCropPlane() {
   if (!cropMode || !currentGeometry) {
@@ -3222,30 +3249,53 @@ function updateCropPlane() {
   currentGeometry.computeBoundingBox();
   const box = currentGeometry.boundingBox;
   if (!box) return;
+  cropRot = { x: readCropRot('x'), y: readCropRot('y'), z: readCropRot('z') };
   const axisIdx = cropAxis === 'x' ? 0 : cropAxis === 'y' ? 1 : 2;
-  const min = axisIdx === 0 ? box.min.x : axisIdx === 1 ? box.min.y : box.min.z;
-  const max = axisIdx === 0 ? box.max.x : axisIdx === 1 ? box.max.y : box.max.z;
-  const t = THREE.MathUtils.clamp(parseFloat($('cropPos').value) / 100, 0, 1);
-  cropValue = min + (max - min) * t;
-  box.getCenter(cropCenter);
-  if (axisIdx === 0) cropCenter.x = cropValue;
-  else if (axisIdx === 1) cropCenter.y = cropValue;
-  else cropCenter.z = cropValue;
+  const base = new THREE.Vector3(
+    axisIdx === 0 ? 1 : 0,
+    axisIdx === 1 ? 1 : 0,
+    axisIdx === 2 ? 1 : 0,
+  );
+  const euler = new THREE.Euler(
+    THREE.MathUtils.degToRad(cropRot.x),
+    THREE.MathUtils.degToRad(cropRot.y),
+    THREE.MathUtils.degToRad(cropRot.z),
+    'XYZ',
+  );
+  cropNormal.copy(base).applyQuaternion(new THREE.Quaternion().setFromEuler(euler)).normalize();
+  cropTilted = Math.abs(cropRot.x) > 1e-6 || Math.abs(cropRot.y) > 1e-6 || Math.abs(cropRot.z) > 1e-6;
 
-  cropNormal.set(axisIdx === 0 ? 1 : 0, axisIdx === 1 ? 1 : 0, axisIdx === 2 ? 1 : 0);
-  cropFrame.position.copy(cropCenter);
+  // Проецируем все углы бокса на нормаль: положение 0–100% всегда
+  // перекрывает модель целиком, в том числе для наклонной плоскости.
+  let minProj = Infinity;
+  let maxProj = -Infinity;
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        const proj = cropNormal.x * x + cropNormal.y * y + cropNormal.z * z;
+        if (proj < minProj) minProj = proj;
+        if (proj > maxProj) maxProj = proj;
+      }
+    }
+  }
+  const t = THREE.MathUtils.clamp(parseFloat($('cropPos').value) / 100, 0, 1);
+  const targetProj = minProj + (maxProj - minProj) * t;
+  box.getCenter(cropCenter);
+  cropPoint.copy(cropCenter).addScaledVector(cropNormal, targetProj - cropNormal.dot(cropCenter));
+
+  cropFrame.position.copy(cropPoint);
   cropFrame.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), cropNormal);
 
   const size = box.getSize(new THREE.Vector3());
-  const crossA = axisIdx === 0 ? size.y : size.x;
-  const crossB = axisIdx === 2 ? size.y : size.z;
-  const planeSize = Math.max(crossA, crossB, 1e-6) * 1.2;
+  const planeSize = Math.max(size.length(), 1e-6) * 1.15;
   cropPlaneMesh.scale.set(planeSize, planeSize, 1);
   cropBorder.scale.set(planeSize, planeSize, 1);
   cropArrow.scale.setScalar(planeSize);
   cropArrow.position.set(0, -0.36 * planeSize, 0);
   cropGroup.visible = true;
-  $('cropHint').textContent = `Плоскость ${cropAxis.toUpperCase()} = ${formatLength(cropValue)}. Стрелка указывает «эту часть».`;
+  $('cropHint').textContent = cropTilted
+    ? `Наклонная плоскость (наклон ${formatCropTilt()}). Стрелка указывает «эту часть».`
+    : `Плоскость ${cropAxis.toUpperCase()} = ${formatLength(targetProj)}. Стрелка указывает «эту часть».`;
   requestRender();
 }
 
@@ -3278,6 +3328,10 @@ function setCropMode(enabled) {
 function setCropAxis(axis) {
   if (axis !== 'x' && axis !== 'y' && axis !== 'z') return;
   cropAxis = axis;
+  cropRot = { x: 0, y: 0, z: 0 };
+  $('cropRotX').value = '0';
+  $('cropRotY').value = '0';
+  $('cropRotZ').value = '0';
   for (const btn of document.querySelectorAll('[data-crop-axis]')) {
     btn.classList.toggle('is-active', btn.dataset.cropAxis === axis);
   }
@@ -3290,14 +3344,13 @@ function setCropAxis(axis) {
 
 async function applyCrop(keepPositive) {
   if (!currentGeometry || !cropMode) return;
-  const axis = cropAxis;
-  const value = cropValue;
+  const plane = cropPlaneObject();
   await withBusy('Обрезка плоскостью…', async ({ signal }) => {
     const cap = $('cropCap') && $('cropCap').checked;
     const res = await runGeometryOp(
       'crop',
       currentGeometry,
-      { axis, value, keepPositive, cap },
+      { plane, keepPositive, cap },
       { onProgress: (p, label) => setBusyProgress(p, label ? `Разрез: ${label.toLowerCase()}` : undefined), signal },
     );
     if (!res.geometry) {
@@ -3316,7 +3369,9 @@ async function applyCrop(keepPositive) {
     applyEdit(finalGeo, res.analysis);
     rebuildGrid();
     fitCamera();
-    let msg = `Разрез ${axis.toUpperCase()}: осталось ${kept.toLocaleString('ru-RU')} тр.`;
+    let msg = cropTilted
+      ? `Наклонный разрез: осталось ${kept.toLocaleString('ru-RU')} тр.`
+      : `Разрез ${cropAxis.toUpperCase()}: осталось ${kept.toLocaleString('ru-RU')} тр.`;
     if (capped) msg += ' · срез зашит';
     toast(msg);
   }, { cancelable: true });
@@ -3859,11 +3914,10 @@ async function splitModel() {
     toast('Сначала включите «Показать плоскость разреза» и выставьте положение', true);
     return;
   }
-  const axis = cropAxis;
-  const value = cropValue;
+  const plane = cropPlaneObject();
   const cap = $('cropCap').checked;
   await withBusy('Разрез на части…', async ({ signal }) => {
-    const res = await runGeometryOp('split', currentGeometry, { axis, value, cap }, {
+    const res = await runGeometryOp('split', currentGeometry, { plane, cap }, {
       onProgress: (p, label) => setBusyProgress(p, label ? `Разрез: ${label.toLowerCase()}` : undefined),
       signal,
     });
@@ -4241,6 +4295,15 @@ $('cropPos').addEventListener('input', (e) => {
   $('cropPosVal').textContent = e.target.value;
   updateCropPlane();
 });
+for (const id of ['cropRotX', 'cropRotY', 'cropRotZ']) {
+  $(id).addEventListener('input', () => {
+    if (cropMode) updateCropPlane();
+  });
+  $(id).addEventListener('change', () => {
+    if (!cropMode) return;
+    updateCropPlane();
+  });
+}
 for (const btn of document.querySelectorAll('[data-crop-axis]')) {
   btn.addEventListener('click', () => setCropAxis(btn.dataset.cropAxis));
 }

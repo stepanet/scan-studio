@@ -167,7 +167,9 @@ async function runOp(op, payload, report) {
     case 'crop': {
       const opts = payload.options || {};
       report(0.05, 'Обрезка…');
-      const res = G.cropByPlane(geo(), opts.axis || 'x', opts.value || 0, opts.keepPositive !== false);
+      const planeSpec = opts.plane || opts.axis || 'x';
+      const planeValue = opts.plane ? undefined : (opts.value || 0);
+      const res = G.cropByPlane(geo(), planeSpec, planeValue, opts.keepPositive !== false);
       report(0.75, 'Обработка среза…');
       const out = {
         keptTriangles: res.keptTriangles,
@@ -179,7 +181,7 @@ async function runOp(op, payload, report) {
       if (res.geometry) {
         let finalGeo = res.geometry;
         if (opts.cap) {
-          const cap = G.capCutPlane(finalGeo, opts.axis || 'x', opts.value || 0);
+          const cap = G.capCutPlane(finalGeo, planeSpec, planeValue);
           if (cap.holesFilled > 0) {
             finalGeo.dispose();
             finalGeo = cap.geometry;
@@ -220,7 +222,9 @@ async function runOp(op, payload, report) {
     case 'split': {
       const opts = payload.options || {};
       report(0.05, 'Разрез на части…');
-      const res = G.splitByPlane(geo(), opts.axis || 'x', opts.value || 0, { cap: opts.cap !== false });
+      const planeSpec = opts.plane || opts.axis || 'x';
+      const planeValue = opts.plane ? undefined : (opts.value || 0);
+      const res = G.splitByPlane(geo(), planeSpec, planeValue, { cap: opts.cap !== false });
       const out = {
         positive: null,
         negative: null,

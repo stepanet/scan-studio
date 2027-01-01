@@ -5,6 +5,7 @@ import {
   boundingSize,
   computeSmartOrientation,
   countTriangles,
+  cropByPlane,
   hollowGeometry,
   splitByPlane,
   transformGeometry,
@@ -84,4 +85,31 @@ test('ZIP проекта читается обратно', () => {
   const entries = readZipEntries(zip);
   assert.equal(JSON.parse(new TextDecoder().decode(entries.get('project.json'))).format, 'scan-studio-project');
   assert.deepEqual(Array.from(entries.get('bin')), [1, 2, 3, 4]);
+});
+
+test('cropByPlane и splitByPlane работают с наклонной плоскостью', () => {
+  const box = cube(10);
+  const n = [1, 1, 1];
+  const len = Math.hypot(...n);
+  const normal = n.map((v) => v / len);
+  const point = [3, 3, 3];
+  const crop = cropByPlane(box, { normal, point }, undefined, true);
+  assert.ok(crop.geometry, 'наклонная плоскость отсекает часть');
+  assert.ok(crop.keptTriangles > 0 && crop.keptTriangles < crop.totalTriangles);
+  crop.geometry.dispose();
+
+  const split = splitByPlane(box, { normal, point }, undefined, { cap: true });
+  assert.ok(split.positive.geometry && split.negative.geometry);
+  assert.ok(split.positive.keptTriangles > 0 && split.negative.keptTriangles > 0);
+  assert.ok(split.positive.capped + split.negative.capped >= 1, 'наклонный срез зашит крышкой');
+  split.positive.geometry.dispose();
+  split.negative.geometry.dispose();
+
+  // Плоскость через центр по диагонали делит куб на две равные части.
+  const diag = splitByPlane(box, { normal: [Math.SQRT1_2, Math.SQRT1_2, 0], point: [0, 0, 0] }, undefined, { cap: true });
+  assert.ok(diag.positive.geometry && diag.negative.geometry);
+  assert.ok(diag.positive.capped >= 1 && diag.negative.capped >= 1);
+  assert.ok(Math.abs(diag.positive.keptTriangles - diag.negative.keptTriangles) <= 1);
+  diag.positive.geometry.dispose();
+  diag.negative.geometry.dispose();
 });

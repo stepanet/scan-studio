@@ -308,6 +308,24 @@
               <button type="button" class="seg-btn" data-crop-axis="y">Y</button>
               <button type="button" class="seg-btn" data-crop-axis="z">Z</button>
             </div>
+            <div class="crop-tilt-block">
+              <div class="tool-head"><span>Наклон плоскости, °</span></div>
+              <div class="transform-grid crop-rot-grid">
+                <label class="field">
+                  <span>X°</span>
+                  <input type="number" id="cropRotX" value="0" min="-180" max="180" step="1" inputmode="decimal" aria-label="Наклон плоскости вокруг X" />
+                </label>
+                <label class="field">
+                  <span>Y°</span>
+                  <input type="number" id="cropRotY" value="0" min="-180" max="180" step="1" inputmode="decimal" aria-label="Наклон плоскости вокруг Y" />
+                </label>
+                <label class="field">
+                  <span>Z°</span>
+                  <input type="number" id="cropRotZ" value="0" min="-180" max="180" step="1" inputmode="decimal" aria-label="Наклон плоскости вокруг Z" />
+                </label>
+              </div>
+              <p class="hint">X / Y / Z задают базовую ось; поля углов наклоняют плоскость в любую сторону. Повторный клик по оси сбрасывает наклон.</p>
+            </div>
             <label class="field">
               <span>Положение плоскости: <b id="cropPosVal">50</b>%</span>
               <input type="range" id="cropPos" min="0" max="100" step="0.5" value="50" />
@@ -360,7 +378,7 @@
           </label>
           <p class="hint" id="measureHint">Включите режим измерения и кликните две точки на модели.</p>
           <ul class="measure-list" id="measureList"></ul>
-          <div class="row">
+          <div class="row measure-actions">
             <button class="btn btn-ghost" id="exportMeasuresBtn" type="button">Экспорт CSV</button>
             <button class="btn btn-ghost" id="clearMeasuresBtn">Очистить измерения</button>
           </div>

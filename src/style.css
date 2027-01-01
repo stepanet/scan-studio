@@ -363,12 +363,17 @@ body.is-busy {
 
 .row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
 }
 
 .row .btn {
   flex: 1;
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
 }
 
 /* ---------- Tools ---------- */
@@ -626,6 +631,16 @@ body.is-busy {
   border-radius: 6px;
   font-variant-numeric: tabular-nums;
   font-size: 13px;
+  min-width: 0;
+}
+
+.measure-list li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.measure-list li button {
+  flex: 0 0 auto;
 }
 
 .measure-list li:empty {
@@ -644,6 +659,15 @@ body.is-busy {
 
 .measure-list button:hover {
   color: var(--danger);
+}
+
+.measure-actions {
+  flex-direction: column;
+}
+
+.measure-actions .btn {
+  flex: none;
+  width: 100%;
 }
 
 /* ---------- Viewport ---------- */
@@ -1209,6 +1233,25 @@ kbd {
 
 .crop-actions {
   flex-wrap: wrap;
+}
+
+.crop-tilt-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.crop-rot-grid {
+  margin-top: 6px;
+}
+
+.crop-rot-grid .field {
+  margin-top: 0;
+}
+
+.crop-rot-grid input[type='number'] {
+  font-size: 12.5px;
+  min-width: 0;
 }
 
 .crop-actions .btn {

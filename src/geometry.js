@@ -1712,6 +1712,44 @@ export function repairMesh(geometry, options = {}) {
 }
 
 /**
+ * Приводит описание плоскости к единичной нормали и точке на плоскости.
+ * axis: 'x' | 'y' | 'z' + value (координата) ИЛИ объект
+ * { normal: [nx, ny, nz], point: [px, py, pz] } для произвольного наклона.
+ */
+function resolvePlaneSpec(axisOrPlane, value) {
+  let nx = 0, ny = 0, nz = 0, px = 0, py = 0, pz = 0;
+  if (axisOrPlane && typeof axisOrPlane === 'object') {
+    const n = axisOrPlane.normal || axisOrPlane.n || {};
+    if (Array.isArray(n)) {
+      nx = Number(n[0]) || 0; ny = Number(n[1]) || 0; nz = Number(n[2]) || 0;
+    } else {
+      nx = Number(n.x) || 0; ny = Number(n.y) || 0; nz = Number(n.z) || 0;
+    }
+    const len = Math.hypot(nx, ny, nz);
+    if (!(len > 1e-12)) throw new Error('Некорректная нормаль плоскости');
+    nx /= len; ny /= len; nz /= len;
+    const p = axisOrPlane.point || axisOrPlane.p;
+    if (Array.isArray(p) && p.length >= 3 && p.every((v) => Number.isFinite(Number(v)))) {
+      px = Number(p[0]); py = Number(p[1]); pz = Number(p[2]);
+    } else if (p && typeof p === 'object' && Number.isFinite(Number(p.x))) {
+      px = Number(p.x); py = Number(p.y); pz = Number(p.z);
+    } else {
+      const off = Number.isFinite(Number(axisOrPlane.value)) ? Number(axisOrPlane.value)
+        : Number.isFinite(Number(value)) ? Number(value) : 0;
+      px = nx * off; py = ny * off; pz = nz * off;
+    }
+    return { nx, ny, nz, px, py, pz };
+  }
+  const axisIdx = axisOrPlane === 'x' ? 0 : axisOrPlane === 'y' ? 1 : 2;
+  nx = axisIdx === 0 ? 1 : 0;
+  ny = axisIdx === 1 ? 1 : 0;
+  nz = axisIdx === 2 ? 1 : 0;
+  const off = Number.isFinite(Number(value)) ? Number(value) : 0;
+  px = nx * off; py = ny * off; pz = nz * off;
+  return { nx, ny, nz, px, py, pz };
+}
+
+/**
  * Зашивает плоской крышкой контуры-срезы, лежащие на плоскости axis = value
  * (например, после cropByPlane). Остальные отверстия не затрагивает.
  */
@@ -1725,11 +1763,13 @@ export function capCutPlane(geometry, axis, value, tolerance) {
   if (!loops.length) {
     return { geometry: cloneClean(geometry), holesFilled: 0, trianglesAdded: 0 };
   }
-  const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const plane = resolvePlaneSpec(axis, value);
   const eps = tolerance !== undefined ? tolerance : Math.max(boundingDiagonal(geometry) * 1e-5, 1e-9);
-  const getCoord = (vi) =>
-    axisIdx === 0 ? pos.getX(vi) : axisIdx === 1 ? pos.getY(vi) : pos.getZ(vi);
-  const cutLoops = loops.filter((loop) => loop.every((vi) => Math.abs(getCoord(vi) - value) <= eps));
+  const distToPlane = (vi) =>
+    (pos.getX(vi) - plane.px) * plane.nx
+    + (pos.getY(vi) - plane.py) * plane.ny
+    + (pos.getZ(vi) - plane.pz) * plane.nz;
+  const cutLoops = loops.filter((loop) => loop.every((vi) => Math.abs(distToPlane(vi)) <= eps));
   if (!cutLoops.length) {
     return { geometry: cloneClean(geometry), holesFilled: 0, trianglesAdded: 0 };
   }
@@ -1785,9 +1825,10 @@ export function transformGeometry(geometry, matrix) {
 }
 
 /**
- * Обрезка плоскостью, перпендикулярной оси axis ('x' | 'y' | 'z') на
- * координате value. keepPositive=true оставляет часть с координатой >= value,
- * иначе — с координатой <= value. Пересекающиеся треугольники аккуратно
+ * Обрезка плоскостью. axis — 'x' | 'y' | 'z' + координата value либо
+ * объект { normal: [nx, ny, nz], point: [px, py, pz] } для произвольного
+ * наклона. keepPositive=true оставляет часть со стороны нормали (distance >= 0),
+ * иначе — с противоположной. Пересекающиеся треугольники аккуратно
  * разрезаются по плоскости (с интерполяцией цвета и UV).
  */
 export function cropByPlane(geometry, axis, value, keepPositive = true) {
@@ -1796,7 +1837,7 @@ export function cropByPlane(geometry, axis, value, keepPositive = true) {
     return { geometry: cloneClean(geometry), removedTriangles: 0, keptTriangles: 0, totalTriangles: 0 };
   }
   const index = geometry.getIndex();
-  const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const plane = resolvePlaneSpec(axis, value);
   const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
   const diag = boundingDiagonal(geometry);
   const eps = Math.max(diag * 1e-9, 1e-12);
@@ -1813,7 +1854,10 @@ export function cropByPlane(geometry, axis, value, keepPositive = true) {
   const outIndex = [];
   const records = new Map();
 
-  const coord = (vi) => (axisIdx === 0 ? pos.getX(vi) : axisIdx === 1 ? pos.getY(vi) : pos.getZ(vi));
+  const distToPlane = (vi) =>
+    (pos.getX(vi) - plane.px) * plane.nx
+    + (pos.getY(vi) - plane.py) * plane.ny
+    + (pos.getZ(vi) - plane.pz) * plane.nz;
 
   const addRecord = (key, x, y, z, viA, viB, t) => {
     const rec = { x, y, z, out: -1 };
@@ -1895,9 +1939,9 @@ export function cropByPlane(geometry, axis, value, keepPositive = true) {
       tri[1] = t * 3 + 1;
       tri[2] = t * 3 + 2;
     }
-    d[0] = coord(tri[0]) - value;
-    d[1] = coord(tri[1]) - value;
-    d[2] = coord(tri[2]) - value;
+    d[0] = distToPlane(tri[0]);
+    d[1] = distToPlane(tri[1]);
+    d[2] = distToPlane(tri[2]);
     // inside с допуском: точки на плоскости считаем внутри.
     inside[0] = d[0] * sgn >= -eps ? 1 : 0;
     inside[1] = d[1] * sgn >= -eps ? 1 : 0;
